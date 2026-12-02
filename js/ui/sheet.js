@@ -5,7 +5,7 @@
 
 let activeOnClose = null;
 
-export function openSheet({ title, content, onClose }) {
+export function openSheet({ title, content, onClose, dismissible = true }) {
   const backdrop = document.getElementById('sheet-backdrop');
   const container = document.getElementById('sheet-container');
   const titleEl = document.getElementById('sheet-title');
@@ -36,10 +36,11 @@ export function openSheet({ title, content, onClose }) {
   backdrop.classList.add('open');
   container.classList.add('open');
 
-  // 백드롭 및 닫기 버튼 이벤트
-  backdrop.onclick = closeSheet;
+  // 백드롭 및 닫기 버튼 이벤트 (dismissible=false이면 닫기 차단)
+  backdrop.onclick = dismissible ? closeSheet : null;
   if (closeBtn) {
-    closeBtn.onclick = closeSheet;
+    closeBtn.style.display = dismissible ? '' : 'none';
+    closeBtn.onclick = dismissible ? closeSheet : null;
   }
 }
 

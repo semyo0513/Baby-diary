@@ -1,9 +1,14 @@
 /**
- * main.js - 앱 부트스트랩 및 탭 내비게이션 라우터
+ * main.js - 앱 부트스트랩, PIN 잠금 게이트 및 탭 내비게이션 라우터
  */
 
 import { store } from './store.js';
-import { isAuthenticated, hasStoredToken, tryAutoRelogin, loginWithPin } from './api.js';
+import {
+  isAuthenticated,
+  clearAuth,
+  loginWithPin,
+  verifyOfflinePin
+} from './api.js';
 import { CONFIG } from '../config.js';
 import { renderHomeView } from './views/home.js';
 import { renderCalendarView } from './views/calendar.js';
@@ -15,6 +20,149 @@ import { openSheet, closeSheet } from './ui/sheet.js';
 import { showToast } from './ui/toast.js';
 
 let activeMoreSubTab = 'ingredients'; // 'ingredients' | 'settings'
+let offlineUnlockedRole = null;
+
+export function isAppUnlocked() {
+  if (!CONFIG.GAS_URL || CONFIG.GAS_URL.trim() === '') {
+    return true;
+  }
+  return isAuthenticated() || offlineUnlockedRole !== null;
+}
+
+export function lockApp() {
+  offlineUnlockedRole = null;
+  clearAuth();
+  store.state.syncStatus = 'auth_required';
+  renderAppShell();
+}
+
+function setChromeVisible(visible) {
+  const tabBar = document.querySelector('.tab-bar');
+  const btnSync = document.getElementById('btn-sync');
+  if (tabBar) tabBar.style.display = visible ? '' : 'none';
+  if (btnSync) btnSync.style.display = visible ? '' : 'none';
+}
+
+function renderAppShell() {
+  const state = store.getState();
+  updateHeader(state);
+
+  if (!isAppUnlocked()) {
+    setChromeVisible(false);
+    renderLockScreen();
+    return;
+  }
+
+  setChromeVisible(true);
+  updateTabActive(state.currentTab);
+  renderCurrentTab(state);
+}
+
+function renderLockScreen() {
+  const container = document.getElementById('main-content');
+  if (!container) return;
+
+  while (container.firstChild) {
+    container.removeChild(container.firstChild);
+  }
+
+  const card = document.createElement('div');
+  card.className = 'card lock-screen-card';
+
+  const icon = document.createElement('div');
+  icon.className = 'lock-screen-icon';
+  icon.textContent = '🔒';
+
+  const title = document.createElement('h2');
+  title.className = 'lock-screen-title';
+  title.textContent = '이유식 다이어리 잠금';
+
+  const desc = document.createElement('p');
+  desc.className = 'lock-screen-desc';
+  desc.textContent = '가족 전용 공간입니다. PIN 번호를 입력해야 식단 및 아기 정보를 조회할 수 있습니다.';
+
+  card.appendChild(icon);
+  card.appendChild(title);
+  card.appendChild(desc);
+
+  const pendingCount = store.getPendingSyncCount();
+  const localMealCount = (store.getState().meals || []).length;
+  if (pendingCount > 0 || localMealCount > 0) {
+    const rescueNotice = document.createElement('div');
+    rescueNotice.className = 'pin-rescue-notice';
+    rescueNotice.style.textAlign = 'left';
+    rescueNotice.textContent = pendingCount > 0
+      ? `💾 브라우저에 미동기화 기록 ${pendingCount}건이 보관되어 있습니다. 로그인 시 복원 및 드라이브 동기화됩니다.`
+      : '💾 브라우저에 저장된 기록은 PIN 로그인 후 안전하게 조회 및 동기화됩니다.';
+    card.appendChild(rescueNotice);
+  }
+
+  const form = document.createElement('form');
+  form.onsubmit = async (e) => {
+    e.preventDefault();
+    const pin = pinInput.value.trim();
+    if (!pin) {
+      showToast('PIN 번호를 입력해주세요.', 'error');
+      return;
+    }
+
+    submitBtn.disabled = true;
+    submitBtn.textContent = '확인 중...';
+
+    try {
+      if (navigator.onLine) {
+        const auth = await loginWithPin(pin);
+        offlineUnlockedRole = null;
+        renderAppShell();
+        const syncRes = await store.refreshData();
+        const totalSynced = (syncRes && ((syncRes.flushed || 0) + (syncRes.rescued || 0))) || 0;
+        if (totalSynced > 0) {
+          showToast(`${auth.role === 'editor' ? '편집자' : '조회자'} 로그인 완료! 브라우저 기록 ${totalSynced}건을 드라이브에 저장했습니다.`, 'success', 4000);
+        } else {
+          showToast(`${auth.role === 'editor' ? '편집자' : '조회자'} 모드로 잠금 해제되었습니다!`, 'success');
+        }
+      } else {
+        const verifiedRole = await verifyOfflinePin(pin);
+        if (!verifiedRole) {
+          showToast('오프라인 상태입니다. 기존에 인증된 PIN을 입력하거나 인터넷 연결 후 로그인해주세요.', 'error', 3500);
+          return;
+        }
+        offlineUnlockedRole = verifiedRole;
+        store.state.syncStatus = 'offline';
+        renderAppShell();
+        showToast(`오프라인 ${verifiedRole === 'editor' ? '편집자' : '조회자'} 모드로 잠금 해제되었습니다.`, 'info');
+      }
+    } catch (err) {
+      showToast(err.message || 'PIN 인증 실패', 'error', 3500);
+    } finally {
+      submitBtn.disabled = false;
+      submitBtn.textContent = 'PIN 확인 및 잠금 해제';
+    }
+  };
+
+  const pinInput = document.createElement('input');
+  pinInput.type = 'password';
+  pinInput.inputMode = 'numeric';
+  pinInput.pattern = '[0-9]*';
+  pinInput.autocomplete = 'one-time-code';
+  pinInput.className = 'form-input';
+  pinInput.placeholder = 'PIN 번호 입력';
+  pinInput.style.textAlign = 'center';
+  pinInput.style.fontSize = '1.4rem';
+  pinInput.style.letterSpacing = '6px';
+  pinInput.style.marginBottom = '14px';
+
+  const submitBtn = document.createElement('button');
+  submitBtn.type = 'submit';
+  submitBtn.className = 'btn btn-primary btn-block';
+  submitBtn.textContent = 'PIN 확인 및 잠금 해제';
+
+  form.appendChild(pinInput);
+  form.appendChild(submitBtn);
+  card.appendChild(form);
+
+  container.appendChild(card);
+}
 
 function initApp() {
   // 서비스 워커 등록
@@ -34,14 +182,14 @@ function initApp() {
   const tabMore = document.getElementById('tab-more');
   const btnSync = document.getElementById('btn-sync');
 
-  if (tabHome) tabHome.onclick = () => store.setTab('home');
-  if (tabCal) tabCal.onclick = () => store.setTab('calendar');
-  if (tabPlus) tabPlus.onclick = () => openEntrySheet();
-  if (tabCubes) tabCubes.onclick = () => store.setTab('cubes');
-  if (tabMore) tabMore.onclick = () => store.setTab('more');
+  if (tabHome) tabHome.onclick = () => { if (isAppUnlocked()) store.setTab('home'); };
+  if (tabCal) tabCal.onclick = () => { if (isAppUnlocked()) store.setTab('calendar'); };
+  if (tabPlus) tabPlus.onclick = () => { if (isAppUnlocked()) openEntrySheet(); };
+  if (tabCubes) tabCubes.onclick = () => { if (isAppUnlocked()) store.setTab('cubes'); };
+  if (tabMore) tabMore.onclick = () => { if (isAppUnlocked()) store.setTab('more'); };
 
   async function runManualSync() {
-    if (!btnSync) return;
+    if (!btnSync || !isAppUnlocked()) return;
     btnSync.classList.add('spinning');
     showToast('구글 드라이브와 동기화 중...', 'info', 1500);
     try {
@@ -55,7 +203,7 @@ function initApp() {
         }
       } else if (res && res.reason === 'auth_required') {
         showToast('로그인이 필요합니다. PIN을 입력하면 로컬 기록이 드라이브에 저장됩니다.', 'info', 3000);
-        openPinModal();
+        openPinModal({ dismissible: isAppUnlocked() });
       } else if (res && res.reason === 'permission') {
         showToast(res.error || '편집자 PIN으로 로그인해야 저장할 수 있습니다.', 'error', 4000);
       } else {
@@ -72,15 +220,17 @@ function initApp() {
     btnSync.onclick = runManualSync;
   }
 
-  // 스토어 변경 구독
-  store.subscribe(state => {
-    updateHeader(state);
-    updateTabActive(state.currentTab);
-    renderCurrentTab(state);
+  // 스토어 변경 구독 (미인증 상태에서는 절대 정보 렌더링 금지)
+  store.subscribe(() => {
+    renderAppShell();
   });
 
   // 온라인 / 오프라인 감지
   window.addEventListener('online', async () => {
+    if (!isAppUnlocked()) {
+      updateHeader(store.getState());
+      return;
+    }
     showToast('네트워크에 연결되었습니다. 드라이브 동기화를 진행합니다.', 'info');
     const res = await store.refreshData();
     if (res && res.ok) {
@@ -94,39 +244,27 @@ function initApp() {
   window.addEventListener('offline', () => {
     store.state.syncStatus = 'offline';
     updateHeader(store.getState());
-    showToast('오프라인 모드로 전환되었습니다. 작성한 내용은 브라우저에 안전하게 저장됩니다.', 'info');
+    if (isAppUnlocked()) {
+      showToast('오프라인 모드로 전환되었습니다. 작성한 내용은 브라우저에 안전하게 저장됩니다.', 'info');
+    }
   });
 
   document.addEventListener('visibilitychange', () => {
     if (document.visibilityState === 'visible') {
-      store.refreshData();
+      if (isAppUnlocked()) {
+        store.refreshData();
+      } else {
+        renderAppShell();
+      }
     }
   });
 
-  // 초기 렌더링
-  const initial = store.getState();
-  updateHeader(initial);
-  updateTabActive(initial.currentTab);
-  renderCurrentTab(initial);
-
-  // 인증 체크 및 자동 복구
+  // 초기 부트스트랩: 인증되지 않았으면 잠금 화면만 표시
   if (CONFIG.GAS_URL && !isAuthenticated()) {
-    if (hasStoredToken()) {
-      tryAutoRelogin().then(reauthed => {
-        if (reauthed) {
-          store.refreshData();
-        } else {
-          store.state.syncStatus = 'auth_required';
-          updateHeader(store.getState());
-          openPinModal();
-        }
-      });
-    } else {
-      store.state.syncStatus = 'auth_required';
-      updateHeader(store.getState());
-      openPinModal();
-    }
+    store.state.syncStatus = 'auth_required';
+    renderAppShell();
   } else {
+    renderAppShell();
     store.refreshData();
   }
 }
@@ -140,6 +278,12 @@ function updateHeader(state) {
   statusEl.style.cursor = 'default';
   statusEl.title = '';
 
+  if (!isAppUnlocked()) {
+    statusEl.textContent = '🔒 잠금됨';
+    statusEl.className = 'header-status-badge warning';
+    return;
+  }
+
   if (!navigator.onLine || state.syncStatus === 'offline') {
     statusEl.textContent = pending > 0 ? `● 오프라인 (대기 ${pending})` : '● 오프라인';
     statusEl.className = 'header-status-badge offline';
@@ -149,7 +293,7 @@ function updateHeader(state) {
     statusEl.className = 'header-status-badge warning';
     statusEl.style.cursor = 'pointer';
     statusEl.title = '터치하여 PIN 로그인 후 구글 드라이브와 동기화';
-    statusEl.onclick = () => openPinModal();
+    statusEl.onclick = () => openPinModal({ dismissible: isAppUnlocked() });
   } else if (state.syncStatus === 'error') {
     statusEl.textContent = pending > 0 ? `⚠️ 동기화 오류 (${pending})` : '⚠️ 동기화 오류';
     statusEl.className = 'header-status-badge offline';
@@ -183,6 +327,11 @@ function updateTabActive(currentTab) {
 }
 
 function renderCurrentTab(state) {
+  if (!isAppUnlocked()) {
+    renderLockScreen();
+    return;
+  }
+
   const container = document.getElementById('main-content');
   if (!container) return;
 
@@ -250,7 +399,7 @@ function renderMoreTabs(container) {
   }
 }
 
-export function openPinModal() {
+export function openPinModal({ dismissible = true } = {}) {
   const wrap = document.createElement('div');
   wrap.className = 'pin-modal-content';
   wrap.style.padding = '8px 4px';
@@ -271,13 +420,10 @@ export function openPinModal() {
 
   // 브라우저에 로컬 기록이 있을 경우 안심 안내 박스 표시
   const pendingCount = store.getPendingSyncCount();
-  const localMealCount = (store.getState().meals || []).length;
-  if (pendingCount > 0 || localMealCount > 0) {
+  if (pendingCount > 0) {
     const rescueNotice = document.createElement('div');
     rescueNotice.className = 'pin-rescue-notice';
-    rescueNotice.textContent = pendingCount > 0
-      ? `💾 현재 브라우저에 미동기화 기록 ${pendingCount}건이 안전하게 보관되어 있습니다. 로그인하면 구글 드라이브에 자동 저장됩니다.`
-      : `💾 브라우저에 저장된 기록은 로그인 후 구글 드라이브와 안전하게 병합·저장됩니다.`;
+    rescueNotice.textContent = `💾 현재 브라우저에 미동기화 기록 ${pendingCount}건이 안전하게 보관되어 있습니다. 로그인하면 구글 드라이브에 자동 저장됩니다.`;
     wrap.appendChild(rescueNotice);
   }
 
@@ -309,7 +455,9 @@ export function openPinModal() {
       loginBtn.disabled = true;
       loginBtn.textContent = '확인 및 동기화 중...';
       const auth = await loginWithPin(pin);
+      offlineUnlockedRole = null;
       closeSheet();
+      renderAppShell();
       const syncRes = await store.refreshData();
       const totalSynced = (syncRes && ((syncRes.flushed || 0) + (syncRes.rescued || 0))) || 0;
       if (totalSynced > 0) {
@@ -327,20 +475,10 @@ export function openPinModal() {
 
   wrap.appendChild(loginBtn);
 
-  // 로컬 둘러보기 버튼
-  const skipBtn = document.createElement('button');
-  skipBtn.type = 'button';
-  skipBtn.className = 'btn btn-outline btn-block btn-sm';
-  skipBtn.style.marginTop = '10px';
-  skipBtn.textContent = '로그인 없이 로컬 데이터로 계속하기';
-  skipBtn.onclick = () => {
-    closeSheet();
-  };
-  wrap.appendChild(skipBtn);
-
   openSheet({
     title: '인증',
-    content: wrap
+    content: wrap,
+    dismissible
   });
 }
 

@@ -10,7 +10,8 @@ const STORAGE_KEYS = {
   ROLE: 'baby_food_role',
   OUTBOX: 'baby_food_outbox_queue',
   EDITOR_PIN: 'baby_food_editor_pin',
-  VIEWER_PIN: 'baby_food_viewer_pin'
+  VIEWER_PIN: 'baby_food_viewer_pin',
+  PIN_VERIFIERS: 'baby_food_pin_verifiers'
 };
 
 const NON_OUTBOX_ACTIONS = new Set(['bootstrap', 'auth.login', 'sync.batch']);
@@ -60,6 +61,8 @@ export function clearAuth() {
   if (!ls) return;
   ls.removeItem(STORAGE_KEYS.TOKEN);
   ls.removeItem(STORAGE_KEYS.ROLE);
+  ls.removeItem(STORAGE_KEYS.EDITOR_PIN);
+  ls.removeItem(STORAGE_KEYS.VIEWER_PIN);
 }
 
 /**
@@ -337,6 +340,15 @@ export async function flushOutbox() {
   }
 }
 
+async function hashPinOffline(pin) {
+  const raw = `${String(pin).trim()}:baby_food_offline_2026`;
+  if (typeof crypto !== 'undefined' && crypto.subtle && typeof TextEncoder !== 'undefined') {
+    const buf = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(raw));
+    return Array.from(new Uint8Array(buf)).map(b => b.toString(16).padStart(2, '0')).join('');
+  }
+  return '';
+}
+
 /**
  * PIN 로그인 호출
  */
@@ -347,10 +359,19 @@ export async function loginWithPin(pin) {
     setAuth(res.data.token, res.data.role);
     const ls = getStorage();
     if (ls) {
-      if (res.data.role === 'editor') {
-        ls.setItem(STORAGE_KEYS.EDITOR_PIN, cleanPin);
-      } else {
-        ls.setItem(STORAGE_KEYS.VIEWER_PIN, cleanPin);
+      // 평문 PIN은 저장하지 않고 오프라인 잠금 해제용 SHA-256 해시만 보관
+      ls.removeItem(STORAGE_KEYS.EDITOR_PIN);
+      ls.removeItem(STORAGE_KEYS.VIEWER_PIN);
+      const pinHash = await hashPinOffline(cleanPin);
+      if (pinHash) {
+        try {
+          const prev = JSON.parse(ls.getItem(STORAGE_KEYS.PIN_VERIFIERS) || '{}');
+          if (res.data.role === 'editor') prev.editorHash = pinHash;
+          else prev.viewerHash = pinHash;
+          ls.setItem(STORAGE_KEYS.PIN_VERIFIERS, JSON.stringify(prev));
+        } catch (e) {
+          // ignore
+        }
       }
     }
   }
@@ -358,30 +379,28 @@ export async function loginWithPin(pin) {
 }
 
 /**
- * 세션 만료 시 저장된 편집자 PIN으로 1회 자동 재인증 시도
- * (무차별 대입 잠금 방지를 위해 세션당 1회만 시도, 실패 시 저장 PIN 삭제)
+ * 오프라인 상태에서 기존에 인증된 적 있는 PIN인지 해시 대조
+ */
+export async function verifyOfflinePin(pin) {
+  const ls = getStorage();
+  if (!ls) return null;
+  const cleanPin = String(pin || '').trim();
+  if (!cleanPin) return null;
+  const pinHash = await hashPinOffline(cleanPin);
+  if (!pinHash) return null;
+  try {
+    const verifiers = JSON.parse(ls.getItem(STORAGE_KEYS.PIN_VERIFIERS) || '{}');
+    if (verifiers.editorHash && verifiers.editorHash === pinHash) return 'editor';
+    if (verifiers.viewerHash && verifiers.viewerHash === pinHash) return 'viewer';
+  } catch (e) {
+    return null;
+  }
+  return null;
+}
+
+/**
+ * 보안상 토큰 만료/로그아웃 시 자동 재로그인으로 잠금을 우회하지 않음
  */
 export async function tryAutoRelogin() {
-  if (autoReloginAttempted) return false;
-  const ls = getStorage();
-  if (!ls) return false;
-
-  const savedPin = ls.getItem(STORAGE_KEYS.EDITOR_PIN) || ls.getItem(STORAGE_KEYS.VIEWER_PIN);
-  if (!savedPin) return false;
-
-  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
-  if (!isOnline) return false;
-
-  autoReloginAttempted = true;
-  try {
-    await loginWithPin(savedPin);
-    return true;
-  } catch (err) {
-    if (err.type !== 'network') {
-      // 저장된 PIN이 서버와 다르면 반복 실패 방지를 위해 제거
-      ls.removeItem(STORAGE_KEYS.EDITOR_PIN);
-      ls.removeItem(STORAGE_KEYS.VIEWER_PIN);
-    }
-    return false;
-  }
+  return false;
 }

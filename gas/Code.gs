@@ -123,7 +123,7 @@ function makeResponse(ok, data, error) {
 function executeAction(action, payload, role, opId) {
   switch (action) {
     case 'bootstrap':
-      return serviceBootstrap(payload.month);
+      return serviceBootstrap(payload.month, role);
     case 'day.save':
       return serviceDaySave(payload);
     case 'day.copy':
@@ -154,6 +154,43 @@ function executeAction(action, payload, role, opId) {
 // =============================================================================
 // 3. AUTH & SECURITY
 // =============================================================================
+/**
+ * Settings 시트에 key/value 업서트 (PIN 등은 일반 텍스트 '@' 서식 유지)
+ */
+function upsertSettingInSheet(key, value, plainText) {
+  const sSheet = getSheet(CONFIG.SHEETS.SETTINGS);
+  if (sSheet.getLastRow() === 0) {
+    sSheet.appendRow(['key', 'value']);
+    sSheet.getRange(1, 1, 1, 2).setFontWeight('bold').setBackground('#EFEBE9');
+  }
+  const currentSettings = readTable(CONFIG.SHEETS.SETTINGS);
+  const existing = currentSettings.find(s => String(s.key).trim() === key);
+  const strVal = String(value);
+
+  if (existing) {
+    const cell = sSheet.getRange(existing.__rowIndex, 2);
+    if (plainText) cell.setNumberFormat('@');
+    cell.setValue(sanitizeValue(strVal));
+  } else {
+    const nextRow = sSheet.getLastRow() + 1;
+    sSheet.getRange(nextRow, 1).setValue(sanitizeValue(key));
+    const valCell = sSheet.getRange(nextRow, 2);
+    if (plainText) valCell.setNumberFormat('@');
+    valCell.setValue(sanitizeValue(strVal));
+  }
+}
+
+function getSheetSettingsMap() {
+  const rows = readTable(CONFIG.SHEETS.SETTINGS);
+  const map = {};
+  for (const r of rows) {
+    if (r.key) {
+      map[String(r.key).trim()] = r.value !== undefined && r.value !== null ? String(r.value).trim() : '';
+    }
+  }
+  return map;
+}
+
 function handleLogin(pin) {
   if (!pin || typeof pin !== 'string') {
     throw new Error('PIN 번호를 입력해주세요.');
@@ -165,10 +202,30 @@ function handleLogin(pin) {
     throw new Error('PIN 5회 오류로 인해 10분간 로그인이 잠겼습니다. 잠시 후 다시 시도해주세요.');
   }
 
-  const editorHash = getProperty('PIN_EDITOR_HASH') || hashPin(CONFIG.DEFAULT_PINS.EDITOR);
-  const viewerHash = getProperty('PIN_VIEWER_HASH') || hashPin(CONFIG.DEFAULT_PINS.VIEWER);
+  // 구글 시트 Settings 탭의 pin_editor / pin_viewer 우선 확인 및 ScriptProperties 동기화
+  const sheetSettings = getSheetSettingsMap();
+  let editorHash;
+  if (sheetSettings.pin_editor) {
+    editorHash = hashPin(sheetSettings.pin_editor);
+    if (getProperty('PIN_EDITOR_HASH') !== editorHash) {
+      setProperty('PIN_EDITOR_HASH', editorHash);
+    }
+  } else {
+    editorHash = getProperty('PIN_EDITOR_HASH') || hashPin(CONFIG.DEFAULT_PINS.EDITOR);
+  }
 
-  const inputHash = hashPin(pin.trim());
+  let viewerHash;
+  if (sheetSettings.pin_viewer) {
+    viewerHash = hashPin(sheetSettings.pin_viewer);
+    if (getProperty('PIN_VIEWER_HASH') !== viewerHash) {
+      setProperty('PIN_VIEWER_HASH', viewerHash);
+    }
+  } else {
+    viewerHash = getProperty('PIN_VIEWER_HASH') || hashPin(CONFIG.DEFAULT_PINS.VIEWER);
+  }
+
+  const cleanPin = pin.trim();
+  const inputHash = hashPin(cleanPin);
 
   let role = null;
   if (inputHash === editorHash) {
@@ -193,6 +250,20 @@ function handleLogin(pin) {
 
   // 로그인 성공 시 실패 카운트 초기화
   cache.remove('PIN_FAIL_COUNT');
+
+  // 구글 시트 Settings 탭에 PIN 행이 아직 없으면 자동으로 반영
+  if (role === 'editor' && !sheetSettings.pin_editor) {
+    upsertSettingInSheet('pin_editor', cleanPin, true);
+  }
+  if (role === 'viewer' && !sheetSettings.pin_viewer) {
+    upsertSettingInSheet('pin_viewer', cleanPin, true);
+  }
+  if (!sheetSettings.pin_viewer && viewerHash === hashPin(CONFIG.DEFAULT_PINS.VIEWER)) {
+    upsertSettingInSheet('pin_viewer', CONFIG.DEFAULT_PINS.VIEWER, true);
+  }
+  if (!sheetSettings.pin_editor && editorHash === hashPin(CONFIG.DEFAULT_PINS.EDITOR)) {
+    upsertSettingInSheet('pin_editor', CONFIG.DEFAULT_PINS.EDITOR, true);
+  }
 
   const exp = Date.now() + CONFIG.TOKEN_EXP_DAYS * 86400 * 1000;
   const tokenPayload = { role: role, exp: exp };
@@ -412,15 +483,21 @@ function logAudit(role, action, opId, result) {
 /**
  * 첫 로딩 및 월 단위 부트스트랩 데이터 반환
  */
-function serviceBootstrap(targetMonth) {
+function serviceBootstrap(targetMonth, role) {
   // Settings
   const settingsRows = readTable(CONFIG.SHEETS.SETTINGS);
   const settings = {};
   for (const r of settingsRows) {
-    if (r.key) settings[r.key] = r.value;
+    if (r.key) settings[String(r.key).trim()] = r.value !== undefined && r.value !== null ? String(r.value) : '';
   }
-  settings.pin_editor = settings.pin_editor || CONFIG.DEFAULT_PINS.EDITOR;
-  settings.pin_viewer = settings.pin_viewer || CONFIG.DEFAULT_PINS.VIEWER;
+  if (role === 'editor') {
+    settings.pin_editor = settings.pin_editor || CONFIG.DEFAULT_PINS.EDITOR;
+    settings.pin_viewer = settings.pin_viewer || CONFIG.DEFAULT_PINS.VIEWER;
+  } else {
+    // 조회자(viewer)에게는 편집자 PIN을 노출하지 않음
+    delete settings.pin_editor;
+    settings.pin_viewer = settings.pin_viewer || CONFIG.DEFAULT_PINS.VIEWER;
+  }
 
   // Ingredients (활성 재료)
   const ingRows = readTable(CONFIG.SHEETS.INGREDIENTS);
@@ -909,19 +986,10 @@ function serviceIngredientArchive(payload) {
  * 설정 저장 (settings.save)
  */
 function serviceSettingsSave(payload) {
-  const currentSettings = readTable(CONFIG.SHEETS.SETTINGS);
-  const settingMap = {};
-  for (const s of currentSettings) {
-    settingMap[s.key] = s;
-  }
-
   for (const key of Object.keys(payload)) {
     const val = String(payload[key]);
-    if (settingMap[key]) {
-      updateCell(CONFIG.SHEETS.SETTINGS, settingMap[key].__rowIndex, 2, val);
-    } else {
-      appendRow(CONFIG.SHEETS.SETTINGS, ['key', 'value'], { key: key, value: val });
-    }
+    const isPinKey = key === 'pin_editor' || key === 'pin_viewer';
+    upsertSettingInSheet(key, val, isPinKey);
   }
 
   // PIN 번호 변경 시 해시값 동기화
@@ -1042,6 +1110,15 @@ function setup() {
     sSheet.appendRow(['stage_json', '']);
   }
 
+  // Settings 시트에 PIN 번호가 없으면 일반 텍스트 서식('@')으로 추가
+  const existingSettings = getSheetSettingsMap();
+  if (!existingSettings.pin_editor) {
+    upsertSettingInSheet('pin_editor', CONFIG.DEFAULT_PINS.EDITOR, true);
+  }
+  if (!existingSettings.pin_viewer) {
+    upsertSettingInSheet('pin_viewer', CONFIG.DEFAULT_PINS.VIEWER, true);
+  }
+
   // 2. Ingredients 시트
   const iSheet = getSheet(CONFIG.SHEETS.INGREDIENTS);
   if (iSheet.getLastRow() === 0) {
@@ -1124,6 +1201,7 @@ function setPinsDialog() {
     const newEditorPin = editorRes.getResponseText().trim();
     if (newEditorPin) {
       setProperty('PIN_EDITOR_HASH', hashPin(newEditorPin));
+      upsertSettingInSheet('pin_editor', newEditorPin, true);
     }
   }
 
@@ -1132,10 +1210,11 @@ function setPinsDialog() {
     const newViewerPin = viewerRes.getResponseText().trim();
     if (newViewerPin) {
       setProperty('PIN_VIEWER_HASH', hashPin(newViewerPin));
+      upsertSettingInSheet('pin_viewer', newViewerPin, true);
     }
   }
 
-  ui.alert('PIN 변경이 완료되었습니다.');
+  ui.alert('PIN 변경이 완료되었습니다. (구글 시트 Settings 탭에도 반영됨)');
 }
 
 /**

@@ -5,9 +5,9 @@
  */
 
 import { store } from '../store.js';
-import { getRole, clearAuth, isAuthenticated } from '../api.js';
+import { getRole, loginWithPin } from '../api.js';
 import { showToast } from '../ui/toast.js';
-import { openPinModal } from '../main.js';
+import { openPinModal, lockApp } from '../main.js';
 import { openPediatricianReportModal } from './daySheet.js';
 
 export function renderSettingsView(container) {
@@ -179,7 +179,12 @@ export function renderSettingsView(container) {
   const saveSettingsBtn = document.createElement('button');
   saveSettingsBtn.type = 'submit';
   saveSettingsBtn.className = 'btn btn-primary btn-block';
-  saveSettingsBtn.textContent = '설정 변경사항 저장';
+  if (role !== 'editor') {
+    saveSettingsBtn.disabled = true;
+    saveSettingsBtn.textContent = '조회자(Viewer) 권한에서는 설정 수정 불가';
+  } else {
+    saveSettingsBtn.textContent = '설정 변경사항 저장';
+  }
   form.appendChild(saveSettingsBtn);
 
   calcCard.appendChild(form);
@@ -202,155 +207,156 @@ export function renderSettingsView(container) {
     <div style="margin-bottom: 10px;">현재 나의 접속 권한: <strong>${roleText}</strong></div>
   `;
 
-  const editorPin = s.pin_editor || localStorage.getItem('baby_food_editor_pin') || '123456';
-  const viewerPin = s.pin_viewer || localStorage.getItem('baby_food_viewer_pin') || '000000';
+  const editorPin = s.pin_editor || '';
+  const viewerPin = s.pin_viewer || '';
 
-  // PIN 표시 그룹
-  const pinGroup = document.createElement('div');
-  pinGroup.className = 'pin-display-group';
+  // PIN 표시 그룹 (편집자만 편집자 PIN 및 전체 공유 기능 확인 가능)
+  if (role === 'editor') {
+    const pinGroup = document.createElement('div');
+    pinGroup.className = 'pin-display-group';
 
-  // 1) 편집용 PIN 항목
-  const edItem = document.createElement('div');
-  edItem.className = 'pin-item';
+    // 1) 편집용 PIN 항목
+    const edItem = document.createElement('div');
+    edItem.className = 'pin-item';
 
-  const edHeader = document.createElement('div');
-  edHeader.className = 'pin-item-header';
-  edHeader.innerHTML = `
-    <span class="pin-role-badge editor">✍️ 편집자 PIN</span>
-    <span class="pin-role-desc">식단 기록, 큐브 제작 및 수정 가능</span>
-  `;
+    const edHeader = document.createElement('div');
+    edHeader.className = 'pin-item-header';
+    edHeader.innerHTML = `
+      <span class="pin-role-badge editor">✍️ 편집자 PIN</span>
+      <span class="pin-role-desc">식단 기록, 큐브 제작 및 수정 가능</span>
+    `;
 
-  const edRow = document.createElement('div');
-  edRow.className = 'pin-value-row';
+    const edRow = document.createElement('div');
+    edRow.className = 'pin-value-row';
 
-  const edInput = document.createElement('input');
-  edInput.type = 'text';
-  edInput.readOnly = true;
-  edInput.className = 'pin-value-display';
-  edInput.value = editorPin;
+    const edInput = document.createElement('input');
+    edInput.type = 'password';
+    edInput.readOnly = true;
+    edInput.className = 'pin-value-display';
+    edInput.value = editorPin;
 
-  const edToggleBtn = document.createElement('button');
-  edToggleBtn.type = 'button';
-  edToggleBtn.className = 'btn btn-outline btn-sm';
-  edToggleBtn.style.padding = '4px 8px';
-  edToggleBtn.textContent = '숨김';
-  edToggleBtn.onclick = () => {
-    if (edInput.type === 'text') {
-      edInput.type = 'password';
-      edToggleBtn.textContent = '보기';
-    } else {
-      edInput.type = 'text';
-      edToggleBtn.textContent = '숨김';
-    }
-  };
-
-  const edCopyBtn = document.createElement('button');
-  edCopyBtn.type = 'button';
-  edCopyBtn.className = 'btn btn-outline btn-sm';
-  edCopyBtn.style.padding = '4px 10px';
-  edCopyBtn.textContent = '복사';
-  edCopyBtn.onclick = async () => {
-    await navigator.clipboard.writeText(editorPin);
-    showToast(`편집용 PIN (${editorPin})이 복사되었습니다!`, 'success');
-  };
-
-  edRow.appendChild(edInput);
-  edRow.appendChild(edToggleBtn);
-  edRow.appendChild(edCopyBtn);
-  edItem.appendChild(edHeader);
-  edItem.appendChild(edRow);
-  pinGroup.appendChild(edItem);
-
-  // 2) 조회용 PIN 항목
-  const viItem = document.createElement('div');
-  viItem.className = 'pin-item';
-
-  const viHeader = document.createElement('div');
-  viHeader.className = 'pin-item-header';
-  viHeader.innerHTML = `
-    <span class="pin-role-badge viewer">👀 조회자 PIN</span>
-    <span class="pin-role-desc">식단 및 캘린더 읽기 전용</span>
-  `;
-
-  const viRow = document.createElement('div');
-  viRow.className = 'pin-value-row';
-
-  const viInput = document.createElement('input');
-  viInput.type = 'text';
-  viInput.readOnly = true;
-  viInput.className = 'pin-value-display';
-  viInput.value = viewerPin;
-
-  const viToggleBtn = document.createElement('button');
-  viToggleBtn.type = 'button';
-  viToggleBtn.className = 'btn btn-outline btn-sm';
-  viToggleBtn.style.padding = '4px 8px';
-  viToggleBtn.textContent = '숨김';
-  viToggleBtn.onclick = () => {
-    if (viInput.type === 'text') {
-      viInput.type = 'password';
-      viToggleBtn.textContent = '보기';
-    } else {
-      viInput.type = 'text';
-      viToggleBtn.textContent = '숨김';
-    }
-  };
-
-  const viCopyBtn = document.createElement('button');
-  viCopyBtn.type = 'button';
-  viCopyBtn.className = 'btn btn-outline btn-sm';
-  viCopyBtn.style.padding = '4px 10px';
-  viCopyBtn.textContent = '복사';
-  viCopyBtn.onclick = async () => {
-    await navigator.clipboard.writeText(viewerPin);
-    showToast(`조회용 PIN (${viewerPin})이 복사되었습니다!`, 'success');
-  };
-
-  viRow.appendChild(viInput);
-  viRow.appendChild(viToggleBtn);
-  viRow.appendChild(viCopyBtn);
-  viItem.appendChild(viHeader);
-  viItem.appendChild(viRow);
-  pinGroup.appendChild(viItem);
-
-  authBody.appendChild(pinGroup);
-
-  // 가족 공유 버튼
-  const shareBtn = document.createElement('button');
-  shareBtn.type = 'button';
-  shareBtn.className = 'btn btn-primary btn-block';
-  shareBtn.style.marginBottom = '10px';
-  shareBtn.textContent = '🔗 가족에게 PIN 및 앱 링크 공유하기';
-  shareBtn.onclick = async () => {
-    const babyName = s.baby_name || '이은';
-    const appUrl = window.location.origin + window.location.pathname;
-    const shareText = `🍚 [${babyName}의 이유식 일기] 가족 초대 안내\n\n` +
-      `👶 아기: ${babyName}\n` +
-      `✍️ 편집자 PIN: ${editorPin} (식단 기록/수정)\n` +
-      `👀 조회자 PIN: ${viewerPin} (읽기 전용)\n\n` +
-      `🔗 바로가기: ${appUrl}`;
-
-    if (navigator.share) {
-      try {
-        await navigator.share({
-          title: `${babyName}의 이유식 일기 가족 초대`,
-          text: shareText,
-          url: appUrl
-        });
-        showToast('가족에게 공유되었습니다!', 'success');
-      } catch (e) {
-        // 취소했거나 미지원 시 클립보드로 복사
-        await navigator.clipboard.writeText(shareText);
-        showToast('가족 공유 초대 문구가 클립보드에 복사되었습니다!', 'success');
+    const edToggleBtn = document.createElement('button');
+    edToggleBtn.type = 'button';
+    edToggleBtn.className = 'btn btn-outline btn-sm';
+    edToggleBtn.style.padding = '4px 8px';
+    edToggleBtn.textContent = '보기';
+    edToggleBtn.onclick = () => {
+      if (edInput.type === 'text') {
+        edInput.type = 'password';
+        edToggleBtn.textContent = '보기';
+      } else {
+        edInput.type = 'text';
+        edToggleBtn.textContent = '숨김';
       }
-    } else {
-      await navigator.clipboard.writeText(shareText);
-      showToast('가족 공유 초대 문구가 클립보드에 복사되었습니다! 카톡 등에 붙여넣어 공유하세요.', 'success', 2500);
-    }
-  };
-  authBody.appendChild(shareBtn);
+    };
 
-  // PIN 직접 변경 섹션 (토글형)
+    const edCopyBtn = document.createElement('button');
+    edCopyBtn.type = 'button';
+    edCopyBtn.className = 'btn btn-outline btn-sm';
+    edCopyBtn.style.padding = '4px 10px';
+    edCopyBtn.textContent = '복사';
+    edCopyBtn.onclick = async () => {
+      await navigator.clipboard.writeText(editorPin);
+      showToast(`편집용 PIN (${editorPin})이 복사되었습니다!`, 'success');
+    };
+
+    edRow.appendChild(edInput);
+    edRow.appendChild(edToggleBtn);
+    edRow.appendChild(edCopyBtn);
+    edItem.appendChild(edHeader);
+    edItem.appendChild(edRow);
+    pinGroup.appendChild(edItem);
+
+    // 2) 조회용 PIN 항목
+    const viItem = document.createElement('div');
+    viItem.className = 'pin-item';
+
+    const viHeader = document.createElement('div');
+    viHeader.className = 'pin-item-header';
+    viHeader.innerHTML = `
+      <span class="pin-role-badge viewer">👀 조회자 PIN</span>
+      <span class="pin-role-desc">식단 및 캘린더 읽기 전용</span>
+    `;
+
+    const viRow = document.createElement('div');
+    viRow.className = 'pin-value-row';
+
+    const viInput = document.createElement('input');
+    viInput.type = 'password';
+    viInput.readOnly = true;
+    viInput.className = 'pin-value-display';
+    viInput.value = viewerPin;
+
+    const viToggleBtn = document.createElement('button');
+    viToggleBtn.type = 'button';
+    viToggleBtn.className = 'btn btn-outline btn-sm';
+    viToggleBtn.style.padding = '4px 8px';
+    viToggleBtn.textContent = '보기';
+    viToggleBtn.onclick = () => {
+      if (viInput.type === 'text') {
+        viInput.type = 'password';
+        viToggleBtn.textContent = '보기';
+      } else {
+        viInput.type = 'text';
+        viToggleBtn.textContent = '숨김';
+      }
+    };
+
+    const viCopyBtn = document.createElement('button');
+    viCopyBtn.type = 'button';
+    viCopyBtn.className = 'btn btn-outline btn-sm';
+    viCopyBtn.style.padding = '4px 10px';
+    viCopyBtn.textContent = '복사';
+    viCopyBtn.onclick = async () => {
+      await navigator.clipboard.writeText(viewerPin);
+      showToast(`조회용 PIN (${viewerPin})이 복사되었습니다!`, 'success');
+    };
+
+    viRow.appendChild(viInput);
+    viRow.appendChild(viToggleBtn);
+    viRow.appendChild(viCopyBtn);
+    viItem.appendChild(viHeader);
+    viItem.appendChild(viRow);
+    pinGroup.appendChild(viItem);
+
+    authBody.appendChild(pinGroup);
+
+    // 가족 공유 버튼
+    const shareBtn = document.createElement('button');
+    shareBtn.type = 'button';
+    shareBtn.className = 'btn btn-primary btn-block';
+    shareBtn.style.marginBottom = '10px';
+    shareBtn.textContent = '🔗 가족에게 PIN 및 앱 링크 공유하기';
+    shareBtn.onclick = async () => {
+      const babyName = s.baby_name || '이은';
+      const appUrl = window.location.origin + window.location.pathname;
+      const shareText = `🍚 [${babyName}의 이유식 일기] 가족 초대 안내\n\n` +
+        `👶 아기: ${babyName}\n` +
+        `✍️ 편집자 PIN: ${editorPin} (식단 기록/수정)\n` +
+        `👀 조회자 PIN: ${viewerPin} (읽기 전용)\n\n` +
+        `🔗 바로가기: ${appUrl}`;
+
+      if (navigator.share) {
+        try {
+          await navigator.share({
+            title: `${babyName}의 이유식 일기 가족 초대`,
+            text: shareText,
+            url: appUrl
+          });
+          showToast('가족에게 공유되었습니다!', 'success');
+        } catch (e) {
+          await navigator.clipboard.writeText(shareText);
+          showToast('가족 공유 초대 문구가 클립보드에 복사되었습니다!', 'success');
+        }
+      } else {
+        await navigator.clipboard.writeText(shareText);
+        showToast('가족 공유 초대 문구가 클립보드에 복사되었습니다! 카톡 등에 붙여넣어 공유하세요.', 'success', 2500);
+      }
+    };
+    authBody.appendChild(shareBtn);
+  }
+
+  // PIN 직접 변경 섹션 (편집자만 표시)
   const pinChangeBox = document.createElement('div');
   pinChangeBox.style.display = 'none';
   pinChangeBox.style.backgroundColor = 'var(--bg-card)';
@@ -388,15 +394,19 @@ export function renderSettingsView(container) {
       pinSaveBtn.textContent = '저장 중...';
 
       await store.saveSettings({
-        ...s,
         pin_editor: newEd,
         pin_viewer: newVi
       });
 
-      localStorage.setItem('baby_food_editor_pin', newEd);
-      localStorage.setItem('baby_food_viewer_pin', newVi);
+      if (navigator.onLine) {
+        try {
+          await loginWithPin(newEd);
+        } catch (e) {
+          // ignore if offline
+        }
+      }
 
-      showToast('새 PIN 번호가 저장되고 동기화되었습니다!', 'success');
+      showToast('새 PIN 번호가 구글 시트에 저장되고 동기화되었습니다!', 'success');
       renderSettingsView(container);
     } catch (err) {
       showToast('PIN 저장 오류: ' + err.message, 'error');
@@ -406,7 +416,9 @@ export function renderSettingsView(container) {
     }
   };
   pinChangeBox.appendChild(pinSaveBtn);
-  authBody.appendChild(pinChangeBox);
+  if (role === 'editor') {
+    authBody.appendChild(pinChangeBox);
+  }
 
   // 버튼 행: PIN 변경 토글 & 다른 계정 로그인 / 로그아웃
   const authBtnRow = document.createElement('div');
@@ -414,14 +426,17 @@ export function renderSettingsView(container) {
   authBtnRow.style.gap = '8px';
   authBtnRow.style.marginTop = '4px';
 
-  const togglePinChangeBtn = document.createElement('button');
-  togglePinChangeBtn.type = 'button';
-  togglePinChangeBtn.className = 'btn btn-outline btn-sm';
-  togglePinChangeBtn.style.flex = '1';
-  togglePinChangeBtn.textContent = '✏️ PIN 변경';
-  togglePinChangeBtn.onclick = () => {
-    pinChangeBox.style.display = pinChangeBox.style.display === 'none' ? 'block' : 'none';
-  };
+  if (role === 'editor') {
+    const togglePinChangeBtn = document.createElement('button');
+    togglePinChangeBtn.type = 'button';
+    togglePinChangeBtn.className = 'btn btn-outline btn-sm';
+    togglePinChangeBtn.style.flex = '1';
+    togglePinChangeBtn.textContent = '✏️ PIN 변경';
+    togglePinChangeBtn.onclick = () => {
+      pinChangeBox.style.display = pinChangeBox.style.display === 'none' ? 'block' : 'none';
+    };
+    authBtnRow.appendChild(togglePinChangeBtn);
+  }
 
   const changePinBtn = document.createElement('button');
   changePinBtn.type = 'button';
@@ -429,7 +444,7 @@ export function renderSettingsView(container) {
   changePinBtn.style.flex = '1';
   changePinBtn.textContent = '재로그인';
   changePinBtn.onclick = () => {
-    openPinModal();
+    openPinModal({ dismissible: true });
   };
 
   const logoutBtn = document.createElement('button');
@@ -438,12 +453,10 @@ export function renderSettingsView(container) {
   logoutBtn.style.color = 'var(--urgent-red)';
   logoutBtn.textContent = '로그아웃';
   logoutBtn.onclick = () => {
-    clearAuth();
-    showToast('로그아웃되었습니다.', 'info');
-    openPinModal();
+    showToast('로그아웃되어 앱이 잠겼습니다.', 'info');
+    lockApp();
   };
 
-  authBtnRow.appendChild(togglePinChangeBtn);
   authBtnRow.appendChild(changePinBtn);
   authBtnRow.appendChild(logoutBtn);
   authBody.appendChild(authBtnRow);
