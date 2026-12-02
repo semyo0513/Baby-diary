@@ -73,27 +73,101 @@ export function getBabyDays(targetDate, birthDate, inclusive = true) {
 }
 
 /**
+ * recordedDates 인자를 Set<string>으로 정규화
+ */
+function toRecordedDateSet(recordedDates) {
+  if (!recordedDates) return null;
+  if (recordedDates instanceof Set) return recordedDates;
+  if (Array.isArray(recordedDates)) return new Set(recordedDates);
+  return null;
+}
+
+/**
  * 이유식 N일차 계산
  * 시작일 이전은 null 반환
  * inclusive가 true이면 시작일 = 1일차
+ * recordedDates가 주어지면 식단이 입력되지 않은 날은 null을 반환하고,
+ * 식단이 입력된 날만 누적하여 일차를 계산한다.
  */
-export function getSolidDays(targetDate, solidStartDate, inclusive = true) {
-  if (!targetDate || !solidStartDate) return null;
+export function getSolidDays(targetDate, solidStartDate, inclusive = true, recordedDates = null) {
+  if (!targetDate) return null;
+  if (solidStartDate) {
+    const diff = diffDays(solidStartDate, targetDate);
+    if (diff < 0) return null;
+  }
+
+  const recordedSet = toRecordedDateSet(recordedDates);
+  if (recordedSet) {
+    if (!recordedSet.has(targetDate)) return null;
+    let count = 0;
+    for (const d of recordedSet) {
+      if (d <= targetDate && (!solidStartDate || d >= solidStartDate)) {
+        count++;
+      }
+    }
+    if (count === 0) return null;
+    return inclusive ? count : Math.max(0, count - 1);
+  }
+
+  if (!solidStartDate) return null;
   const diff = diffDays(solidStartDate, targetDate);
-  if (diff < 0) return null;
   return diff + (inclusive ? 1 : 0);
+}
+
+/**
+ * 기준일(targetDate)까지의 이유식 디데이 진행 상태 계산
+ * 식단이 입력되지 않은 날은 디데이 일수에 합산하지 않는다.
+ */
+export function getSolidDDayProgress(targetDate, solidStartDate, recordedDates = null) {
+  if (!targetDate) {
+    return { totalDays: 0, isRecordedOnTarget: false, beforeStart: false, daysUntilStart: 0 };
+  }
+
+  if (solidStartDate && diffDays(solidStartDate, targetDate) < 0) {
+    return {
+      totalDays: 0,
+      isRecordedOnTarget: false,
+      beforeStart: true,
+      daysUntilStart: diffDays(targetDate, solidStartDate)
+    };
+  }
+
+  const recordedSet = toRecordedDateSet(recordedDates);
+  if (!recordedSet) {
+    const days = getSolidDays(targetDate, solidStartDate, true, null);
+    return {
+      totalDays: days || 0,
+      isRecordedOnTarget: days !== null,
+      beforeStart: false,
+      daysUntilStart: 0
+    };
+  }
+
+  let totalDays = 0;
+  for (const d of recordedSet) {
+    if (d <= targetDate && (!solidStartDate || d >= solidStartDate)) {
+      totalDays++;
+    }
+  }
+
+  return {
+    totalDays,
+    isRecordedOnTarget: recordedSet.has(targetDate),
+    beforeStart: false,
+    daysUntilStart: 0
+  };
 }
 
 /**
  * 풀 문장 헤더 생성
  * 예: 10/15(목) 이은175일차, 이유식7일차
  */
-export function formatDaySummary(targetDate, babyName = '아기', birthDate = '', solidStartDate = '', inclusive = true) {
+export function formatDaySummary(targetDate, babyName = '아기', birthDate = '', solidStartDate = '', inclusive = true, recordedDates = null) {
   const p = parseYMD(targetDate);
   if (!p) return targetDate || '';
   const dow = getDayOfWeek(targetDate);
   const babyDays = getBabyDays(targetDate, birthDate, inclusive);
-  const solidDays = getSolidDays(targetDate, solidStartDate, inclusive);
+  const solidDays = getSolidDays(targetDate, solidStartDate, inclusive, recordedDates);
 
   let result = `${p.month}/${p.day}(${dow})`;
   if (babyDays !== null) {
@@ -108,9 +182,9 @@ export function formatDaySummary(targetDate, babyName = '아기', birthDate = ''
 /**
  * 달력 셀 축약 표기 (예: 175·이7 또는 168·이-)
  */
-export function formatCellSubtext(targetDate, birthDate = '', solidStartDate = '', inclusive = true) {
+export function formatCellSubtext(targetDate, birthDate = '', solidStartDate = '', inclusive = true, recordedDates = null) {
   const babyDays = getBabyDays(targetDate, birthDate, inclusive);
-  const solidDays = getSolidDays(targetDate, solidStartDate, inclusive);
+  const solidDays = getSolidDays(targetDate, solidStartDate, inclusive, recordedDates);
 
   const bStr = babyDays !== null ? String(babyDays) : '-';
   const sStr = solidDays !== null ? `이${solidDays}` : '이-';

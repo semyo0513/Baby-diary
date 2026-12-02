@@ -1,19 +1,24 @@
 /**
- * entrySheet.js - 한 끼 다중 큐브 일괄 기록 및 수정 바텀 시트
- * - 한 번의 입력으로 여러 개의 큐브(재료)를 장바구니처럼 담아 한 번에 일괄 기록
- * - 큐브를 섞어 먹일 때: "총 실제 섭취량" 직접 임의 수정 지원 (각 큐브 비율대로 자동 배분)
- * - 개별 토핑으로 먹일 때: 각 큐브별 분출량 및 섭취량 개별 조절 지원
- * - 수정 모드 완벽 지원 (editItem 전달 시 해당 항목 및 끼니 편집)
+ * entrySheet.js - 한 끼 다중 큐브 일괄 기록, 시판 이유식 기록 및 수정 바텀 시트
+ * - 큐브/직접 조리 모드: 여러 개의 큐브(재료)를 장바구니처럼 담아 일괄 기록
+ * - 시판 이유식 모드: 브랜드, 종류 메모 및 섭취량 기록 (큐브 재고 미차감, 디데이 반영)
+ * - 수정 모드 완벽 지원 (editItem 전달 시 해당 항목 편집)
  */
 
-import { store } from '../store.js';
+import {
+  store,
+  COMMERCIAL_INGREDIENT_ID,
+  isCommercialMeal,
+  getCommercialMemo,
+  formatCommercialMealName
+} from '../store.js';
 import { openSheet, closeSheet } from '../ui/sheet.js';
 import { createIngredientChip } from '../ui/chip.js';
 import { createStepper } from '../ui/stepper.js';
 import { showToast } from '../ui/toast.js';
 import { getTodayYMD, addDays } from '../dates.js';
 
-export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem = null) {
+export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem = null, initialMode = null) {
   const isEdit = Boolean(editItem);
   const date = initialDate || (editItem ? editItem.date : null) || store.getState().selectedDate || getTodayYMD();
   const state = store.getState();
@@ -21,12 +26,21 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   const ingMap = store.getIngredientsMap();
 
   let mealNo = editItem ? (editItem.meal_no || 1) : initialMealNo;
+  let entryMode = isEdit
+    ? (isCommercialMeal(editItem) ? 'commercial' : 'cube')
+    : (initialMode === 'commercial' ? 'commercial' : 'cube');
+
+  // 시판 이유식 상태
+  let commercialMemo = (isEdit && isCommercialMeal(editItem)) ? getCommercialMemo(editItem) : '';
+  let commercialGrams = (isEdit && isCommercialMeal(editItem))
+    ? (parseFloat(editItem.grams) || 0)
+    : 100;
 
   // 장바구니에 담긴 큐브 목록
   // [{ ingredient, cubesCount, cubeG, preparedGrams, actualGrams, useCube, id }]
   let selectedItems = [];
 
-  if (editItem) {
+  if (editItem && !isCommercialMeal(editItem)) {
     const ing = ingMap[editItem.ingredient_id] || { id: editItem.ingredient_id, name: editItem.name, cube_g: 20, color: '#4DB6AC' };
     const cubeG = parseFloat(ing.cube_g) || 20;
     const cubesCount = editItem.cubes_used !== undefined ? parseFloat(editItem.cubes_used) : 1;
@@ -43,7 +57,7 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       actualGrams: actualGrams,
       useCube: useCube
     });
-  } else {
+  } else if (!isEdit) {
     // 신규 입력일 때 기본으로 첫 번째 재료 하나 담기
     if (ingredients.length > 0) {
       const firstIng = ingredients[0];
@@ -69,7 +83,7 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   headerRow.style.display = 'flex';
   headerRow.style.alignItems = 'center';
   headerRow.style.justifyContent = 'space-between';
-  headerRow.style.marginBottom = '14px';
+  headerRow.style.marginBottom = '12px';
 
   const dateLabel = document.createElement('span');
   dateLabel.style.fontWeight = '700';
@@ -90,6 +104,7 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       Array.from(mealNoGroup.children).forEach((c, idx) => {
         c.className = `btn btn-sm ${idx + 1 === mealNo ? 'btn-primary' : 'btn-outline'}`;
       });
+      renderSummary();
     };
     mealNoGroup.appendChild(btn);
   });
@@ -98,10 +113,47 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   headerRow.appendChild(mealNoGroup);
   wrap.appendChild(headerRow);
 
+  // 1-2. 식단 유형 선택 토글 (큐브/직접 vs 시판 이유식)
+  const modeBar = document.createElement('div');
+  modeBar.className = 'entry-mode-tabs';
+  if (isEdit) {
+    modeBar.style.display = 'none';
+  }
+
+  const cubeModeBtn = document.createElement('button');
+  cubeModeBtn.type = 'button';
+  cubeModeBtn.className = `entry-mode-btn ${entryMode === 'cube' ? 'active' : ''}`;
+  cubeModeBtn.textContent = '🧊 큐브 · 직접 조리';
+  cubeModeBtn.onclick = () => {
+    entryMode = 'cube';
+    renderModeVisibility();
+    renderAll();
+  };
+
+  const commercialModeBtn = document.createElement('button');
+  commercialModeBtn.type = 'button';
+  commercialModeBtn.className = `entry-mode-btn commercial ${entryMode === 'commercial' ? 'active' : ''}`;
+  commercialModeBtn.textContent = '🏪 시판 이유식';
+  commercialModeBtn.onclick = () => {
+    entryMode = 'commercial';
+    renderModeVisibility();
+    renderAll();
+  };
+
+  modeBar.appendChild(cubeModeBtn);
+  modeBar.appendChild(commercialModeBtn);
+  wrap.appendChild(modeBar);
+
+  // ===========================================================================
+  // 큐브 / 직접 조리 섹션 컨테이너
+  // ===========================================================================
+  const cubeSectionWrap = document.createElement('div');
+  wrap.appendChild(cubeSectionWrap);
+
   // 2. 어제와 같이 퀵 버튼 (신규 등록일 때만)
   if (!isEdit) {
     const yesterdayDate = addDays(date, -1);
-    const yesterdayMeals = store.getMealsForDate(yesterdayDate);
+    const yesterdayMeals = store.getMealsForDate(yesterdayDate).filter(m => !isCommercialMeal(m));
     if (yesterdayMeals.length > 0) {
       const copyYesterdayBtn = document.createElement('button');
       copyYesterdayBtn.type = 'button';
@@ -129,11 +181,11 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
         renderAll();
         showToast('어제 식단 구성을 불러왔습니다.', 'info');
       };
-      wrap.appendChild(copyYesterdayBtn);
+      cubeSectionWrap.appendChild(copyYesterdayBtn);
     }
   }
 
-  // 3. 재료 선택 섹션 (다중 선택 안내)
+  // 3. 재료 선택 섹션
   const ingSection = document.createElement('div');
   ingSection.style.marginBottom = '14px';
 
@@ -160,12 +212,12 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   const ingChipGroup = document.createElement('div');
   ingChipGroup.className = 'chip-group';
   ingSection.appendChild(ingChipGroup);
-  wrap.appendChild(ingSection);
+  cubeSectionWrap.appendChild(ingSection);
 
-  // 4. 총 실제 섭취량 직접 입력 및 조절 카드 (섞어 먹일 때 핵심 기능)
+  // 4. 총 실제 섭취량 직접 입력 및 조절 카드
   const mixedBox = document.createElement('div');
   mixedBox.className = 'mixed-total-box';
-  wrap.appendChild(mixedBox);
+  cubeSectionWrap.appendChild(mixedBox);
 
   // 5. 선택된 큐브 목록 컨테이너
   const basketSection = document.createElement('div');
@@ -179,12 +231,92 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   const basketList = document.createElement('div');
   basketList.className = 'multi-cube-list';
   basketSection.appendChild(basketList);
-  wrap.appendChild(basketSection);
+  cubeSectionWrap.appendChild(basketSection);
 
   // 6. 전체 끼니 요약 박스
   const summaryBox = document.createElement('div');
   summaryBox.className = 'multi-summary-box';
-  wrap.appendChild(summaryBox);
+  cubeSectionWrap.appendChild(summaryBox);
+
+  // ===========================================================================
+  // 시판 이유식 섹션 컨테이너
+  // ===========================================================================
+  const commercialSectionWrap = document.createElement('div');
+  commercialSectionWrap.className = 'commercial-entry-card';
+  wrap.appendChild(commercialSectionWrap);
+
+  const commTitle = document.createElement('div');
+  commTitle.className = 'commercial-entry-title';
+  commTitle.textContent = '🏪 시판 이유식 먹은 날 기록';
+  commercialSectionWrap.appendChild(commTitle);
+
+  const commSub = document.createElement('div');
+  commSub.className = 'commercial-entry-desc';
+  commSub.textContent = '시판 이유식 브랜드, 메뉴 종류, 특이사항 등을 메모하고 섭취량을 기록하세요. 큐브 재고는 차감되지 않습니다.';
+  commercialSectionWrap.appendChild(commSub);
+
+  const commMemoGroup = document.createElement('div');
+  commMemoGroup.className = 'form-group';
+  const commMemoLabel = document.createElement('label');
+  commMemoLabel.className = 'form-label';
+  commMemoLabel.textContent = '시판 이유식 브랜드 · 종류 메모';
+  const commMemoInput = document.createElement('textarea');
+  commMemoInput.className = 'form-input';
+  commMemoInput.style.height = '76px';
+  commMemoInput.style.padding = '10px 12px';
+  commMemoInput.style.resize = 'none';
+  commMemoInput.placeholder = '예: 베베쿡 한우아욱죽, 루솔 닭고기단호박죽 (1팩)';
+  commMemoInput.value = commercialMemo;
+  commMemoInput.oninput = () => {
+    commercialMemo = commMemoInput.value;
+    renderSummary();
+  };
+  commMemoGroup.appendChild(commMemoLabel);
+  commMemoGroup.appendChild(commMemoInput);
+  commercialSectionWrap.appendChild(commMemoGroup);
+
+  const commGramsGroup = document.createElement('div');
+  commGramsGroup.className = 'form-group';
+  const commGramsLabel = document.createElement('label');
+  commGramsLabel.className = 'form-label';
+  commGramsLabel.textContent = '실제 섭취량 (g)';
+  commGramsGroup.appendChild(commGramsLabel);
+
+  const commStepper = createStepper({
+    value: commercialGrams,
+    min: 0,
+    max: 500,
+    step: 10,
+    unit: 'g',
+    onChange: (val) => {
+      commercialGrams = val;
+      renderCommercialQuickChips();
+      renderSummary();
+    }
+  });
+  commGramsGroup.appendChild(commStepper);
+
+  const commQuickRow = document.createElement('div');
+  commQuickRow.className = 'chip-group';
+  function renderCommercialQuickChips() {
+    while (commQuickRow.firstChild) commQuickRow.removeChild(commQuickRow.firstChild);
+    [50, 80, 100, 120, 150, 180].forEach(g => {
+      const chip = document.createElement('button');
+      chip.type = 'button';
+      chip.className = `chip ${commercialGrams === g ? 'chip-selected' : ''}`;
+      chip.textContent = `${g}g`;
+      chip.onclick = () => {
+        commercialGrams = g;
+        commStepper.setValue(g);
+        renderCommercialQuickChips();
+        renderSummary();
+      };
+      commQuickRow.appendChild(chip);
+    });
+  }
+  renderCommercialQuickChips();
+  commGramsGroup.appendChild(commQuickRow);
+  commercialSectionWrap.appendChild(commGramsGroup);
 
   // 7. 하단 저장 버튼
   const saveBtn = document.createElement('button');
@@ -200,15 +332,25 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     deleteBtn.className = 'btn btn-outline btn-block btn-sm';
     deleteBtn.style.marginTop = '8px';
     deleteBtn.style.color = 'var(--urgent-red)';
-    deleteBtn.textContent = '이 식단 항목 삭제 (재고 자동 복구)';
+    deleteBtn.textContent = isCommercialMeal(editItem)
+      ? '이 시판 이유식 기록 삭제'
+      : '이 식단 항목 삭제 (재고 자동 복구)';
     deleteBtn.onclick = async () => {
-      if (confirm(`${editItem.name} 기록을 삭제하시겠습니까? (차감된 큐브 재고는 복구됩니다)`)) {
+      const label = isCommercialMeal(editItem) ? '시판 이유식' : editItem.name;
+      if (confirm(`${label} 기록을 삭제하시겠습니까?`)) {
         await store.deleteMealItem(date, editItem.id);
-        showToast(`${editItem.name} 삭제 및 재고 복구 완료`, 'info');
+        showToast(`${label} 삭제 완료`, 'info');
         closeSheet();
       }
     };
     wrap.appendChild(deleteBtn);
+  }
+
+  function renderModeVisibility() {
+    cubeModeBtn.className = `entry-mode-btn ${entryMode === 'cube' ? 'active' : ''}`;
+    commercialModeBtn.className = `entry-mode-btn commercial ${entryMode === 'commercial' ? 'active' : ''}`;
+    cubeSectionWrap.style.display = entryMode === 'cube' ? 'block' : 'none';
+    commercialSectionWrap.style.display = entryMode === 'commercial' ? 'block' : 'none';
   }
 
   // ---------------------------------------------------------------------------
@@ -227,7 +369,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       assignedSum += share;
     });
 
-    // 반올림 오차 보정 (합계가 newTotal과 1g도 틀리지 않도록 가장 큰 항목에 가감)
     const diff = newTotal - assignedSum;
     if (diff !== 0 && selectedItems.length > 0) {
       let maxItem = selectedItems[0];
@@ -240,10 +381,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     renderBasket();
     renderSummary();
   }
-
-  // ---------------------------------------------------------------------------
-  // 렌더링 함수들
-  // ---------------------------------------------------------------------------
 
   function renderIngChips() {
     while (ingChipGroup.firstChild) {
@@ -290,7 +427,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     const totalPrepared = selectedItems.reduce((acc, it) => acc + (it.useCube ? it.preparedGrams : it.actualGrams), 0);
     const totalActual = selectedItems.reduce((acc, it) => acc + it.actualGrams, 0);
 
-    // 헤더
     const mHead = document.createElement('div');
     mHead.className = 'mixed-total-header';
 
@@ -307,7 +443,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     mHead.appendChild(prepTag);
     mixedBox.appendChild(mHead);
 
-    // 컨트롤: [- 5g] [ 직접 입력 input ] [+ 5g] [완밥]
     const mControls = document.createElement('div');
     mControls.className = 'mixed-total-controls';
 
@@ -362,7 +497,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     mControls.appendChild(plusBtn);
     mixedBox.appendChild(mControls);
 
-    // 퀵 버튼 바 (완밥, 0g)
     const quickBar = document.createElement('div');
     quickBar.style.display = 'flex';
     quickBar.style.gap = '8px';
@@ -393,7 +527,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
     quickBar.appendChild(zeroBtn);
     mixedBox.appendChild(quickBar);
 
-    // 안내 문구
     const mHint = document.createElement('div');
     mHint.className = 'mixed-total-hint';
     mHint.innerHTML = `💡 <strong>섞어 먹일 때</strong> 총 먹은 양을 입력하시면 각 큐브 비율에 맞춰 실제 섭취량이 자동 배분됩니다.`;
@@ -420,7 +553,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       const card = document.createElement('div');
       card.className = 'multi-cube-card';
 
-      // 카드 헤더: 재료명, 색상, 삭제 버튼
       const head = document.createElement('div');
       head.className = 'multi-cube-card-header';
 
@@ -445,7 +577,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       title.appendChild(nameSpan);
       title.appendChild(cubeGText);
 
-      // 개별 삭제 버튼
       const delBtn = document.createElement('button');
       delBtn.type = 'button';
       delBtn.className = 'multi-cube-del-btn';
@@ -460,11 +591,9 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       head.appendChild(delBtn);
       card.appendChild(head);
 
-      // 컨트롤 영역 (분출 큐브 개수 vs 실제 섭취량)
       const controls = document.createElement('div');
       controls.className = 'multi-cube-controls';
 
-      // 1) 분출 큐브 개수
       const col1 = document.createElement('div');
       col1.className = 'multi-cube-control-col';
 
@@ -490,7 +619,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       col1.appendChild(stepper1);
       controls.appendChild(col1);
 
-      // 2) 실제 먹은 양 (g)
       const col2 = document.createElement('div');
       col2.className = 'multi-cube-control-col';
 
@@ -517,7 +645,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
 
       card.appendChild(controls);
 
-      // 퀵 버튼 바 (완밥 버튼 & 큐브 차감 여부)
       const subRow = document.createElement('div');
       subRow.style.display = 'flex';
       subRow.style.alignItems = 'center';
@@ -562,6 +689,15 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   }
 
   function renderSummary() {
+    if (entryMode === 'commercial') {
+      saveBtn.disabled = false;
+      const memoPreview = commercialMemo.trim() ? ` · ${commercialMemo.trim()}` : '';
+      saveBtn.textContent = isEdit
+        ? `${mealNo}끼 시판 이유식 수정 저장 (${commercialGrams}g)`
+        : `${mealNo}끼 시판 이유식 저장 (${commercialGrams}g${memoPreview.slice(0, 14)})`;
+      return;
+    }
+
     while (summaryBox.firstChild) {
       summaryBox.removeChild(summaryBox.firstChild);
     }
@@ -595,7 +731,6 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
       <strong style="color:var(--primary); font-size:1.15rem;">${totalActual}g</strong>
     `;
 
-    // 완밥 / 남김 상태 문구
     const statusLine = document.createElement('div');
     statusLine.style.fontSize = '0.82rem';
     statusLine.style.fontWeight = '600';
@@ -624,9 +759,12 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   }
 
   function renderAll() {
-    renderIngChips();
-    renderMixedBox();
-    renderBasket();
+    renderModeVisibility();
+    if (entryMode === 'cube') {
+      renderIngChips();
+      renderMixedBox();
+      renderBasket();
+    }
     renderSummary();
   }
 
@@ -636,7 +774,7 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   // 저장 액션 핸들러
   // ---------------------------------------------------------------------------
   saveBtn.onclick = async () => {
-    if (selectedItems.length === 0) {
+    if (entryMode === 'cube' && selectedItems.length === 0) {
       showToast('재료를 1개 이상 선택해주세요.', 'error');
       return;
     }
@@ -646,26 +784,38 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
 
     try {
       const currentDayMeals = store.getMealsForDate(date);
-
       const targetItemId = editItem ? editItem.id : null;
       const otherItems = targetItemId
         ? currentDayMeals.filter(m => m.id !== targetItemId)
         : currentDayMeals;
 
-      const newSavedItems = selectedItems.map(it => ({
-        id: it.id || ('item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
-        meal_no: mealNo,
-        ingredient_id: it.ingredient.id,
-        name: it.ingredient.name,
-        grams: it.actualGrams,
-        prepared_grams: it.useCube ? it.preparedGrams : it.actualGrams,
-        cubes_used: it.useCube ? it.cubesCount : 0,
-        use_cube: it.useCube
-      }));
+      let newSavedItems;
+      if (entryMode === 'commercial') {
+        newSavedItems = [{
+          id: (editItem && editItem.id) || ('item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+          meal_no: mealNo,
+          ingredient_id: COMMERCIAL_INGREDIENT_ID,
+          name: formatCommercialMealName(commercialMemo),
+          grams: commercialGrams,
+          prepared_grams: commercialGrams,
+          cubes_used: 0,
+          use_cube: false
+        }];
+      } else {
+        newSavedItems = selectedItems.map(it => ({
+          id: it.id || ('item_' + Date.now() + '_' + Math.random().toString(36).slice(2, 7)),
+          meal_no: mealNo,
+          ingredient_id: it.ingredient.id,
+          name: it.ingredient.name,
+          grams: it.actualGrams,
+          prepared_grams: it.useCube ? it.preparedGrams : it.actualGrams,
+          cubes_used: it.useCube ? it.cubesCount : 0,
+          use_cube: it.useCube
+        }));
+      }
 
       const combined = [...otherItems, ...newSavedItems];
 
-      // 끼니 번호별 그룹화
       const grouped = {};
       for (const it of combined) {
         const no = it.meal_no || 1;
@@ -688,18 +838,23 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
 
       await store.saveDayMeals(date, payloadMeals, store.getDayLog(date));
 
-      const totalActual = selectedItems.reduce((acc, it) => acc + it.actualGrams, 0);
-      showToast(`${mealNo}끼 ${selectedItems.length}개 큐브(실제 섭취 ${totalActual}g) 기록 완료!`, 'success');
+      if (entryMode === 'commercial') {
+        showToast(`${mealNo}끼 시판 이유식 (${commercialGrams}g) 기록 완료!`, 'success');
+      } else {
+        const totalActual = selectedItems.reduce((acc, it) => acc + it.actualGrams, 0);
+        showToast(`${mealNo}끼 ${selectedItems.length}개 큐브(실제 섭취 ${totalActual}g) 기록 완료!`, 'success');
+      }
       closeSheet();
     } catch (err) {
       showToast('저장 중 오류: ' + err.message, 'error');
     } finally {
       saveBtn.disabled = false;
+      renderSummary();
     }
   };
 
   openSheet({
-    title: isEdit ? '식단 기록 수정' : '식단 일괄 기록',
+    title: isEdit ? (entryMode === 'commercial' ? '시판 이유식 수정' : '식단 기록 수정') : '식단 일괄 기록',
     content: wrap
   });
 }

@@ -4,7 +4,7 @@
  * 좌우 스와이프 월 이동 및 하루 시트 연동
  */
 
-import { store } from '../store.js';
+import { store, isCommercialMeal, getCommercialMemo } from '../store.js';
 import { getTodayYMD, getMonthGrid, parseYMD, addDays, formatCellSubtext, formatDaySummary, getAnniversaries } from '../dates.js';
 import { openDaySheet } from './daySheet.js';
 import { openEntrySheet } from './entrySheet.js';
@@ -144,11 +144,13 @@ export function renderCalendarView(container) {
     if (s.firstUsed) firstUsedDatesMap[s.firstUsed] = true;
   });
 
+  const recordedDates = store.getRecordedMealDates();
+
   // 3. 뷰 렌더링 (리스트 or 격자)
   if (isListView) {
-    renderListView(container, year, month, settings, isInclusive, warnDatesMap, madeDatesMap);
+    renderListView(container, year, month, settings, isInclusive, warnDatesMap, madeDatesMap, recordedDates);
   } else {
-    renderGridView(container, year, month, today, settings, isInclusive, warnDatesMap, madeDatesMap, firstUsedDatesMap, anniversaries);
+    renderGridView(container, year, month, today, settings, isInclusive, warnDatesMap, madeDatesMap, firstUsedDatesMap, anniversaries, recordedDates);
   }
 
   // 좌우 스와이프로 월 이동 지원
@@ -158,7 +160,7 @@ export function renderCalendarView(container) {
 /**
  * 7열 월간 달력 격자 렌더링
  */
-function renderGridView(container, year, month, today, settings, isInclusive, warnDatesMap, madeDatesMap, firstUsedDatesMap, anniversaries) {
+function renderGridView(container, year, month, today, settings, isInclusive, warnDatesMap, madeDatesMap, firstUsedDatesMap, anniversaries, recordedDates) {
   // 요일 헤더
   const weekdays = document.createElement('div');
   weekdays.className = 'cal-weekdays';
@@ -229,7 +231,7 @@ function renderGridView(container, year, month, today, settings, isInclusive, wa
 
     const subtext = document.createElement('div');
     subtext.className = 'cal-subtext';
-    subtext.textContent = formatCellSubtext(cell.date, settings.birth_date, settings.solid_start_date, isInclusive);
+    subtext.textContent = formatCellSubtext(cell.date, settings.birth_date, settings.solid_start_date, isInclusive, recordedDates);
     metaRow.appendChild(subtext);
 
     if (dayTotalEaten > 0) {
@@ -250,6 +252,8 @@ function renderGridView(container, year, month, today, settings, isInclusive, wa
       const visible = dayMeals.slice(0, 2);
       visible.forEach(m => {
         const ing = ingMap[m.ingredient_id];
+        const isCommercial = isCommercialMeal(m);
+        const commMemo = isCommercial ? getCommercialMemo(m) : '';
         const chip = document.createElement('div');
         chip.className = 'cal-meal-chip';
 
@@ -257,10 +261,12 @@ function renderGridView(container, year, month, today, settings, isInclusive, wa
         dot.className = 'chip-dot';
         dot.style.width = '6px';
         dot.style.height = '6px';
-        dot.style.backgroundColor = ing ? ing.color : '#4DB6AC';
+        dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
 
         const text = document.createElement('span');
-        text.textContent = `${m.name}${m.grams}`;
+        text.textContent = isCommercial
+          ? `🏪${commMemo || '시판'}${m.grams}`
+          : `${m.name}${m.grams}`;
 
         chip.appendChild(dot);
         chip.appendChild(text);
@@ -286,7 +292,7 @@ function renderGridView(container, year, month, today, settings, isInclusive, wa
 /**
  * 리스트 보기 렌더링
  */
-function renderListView(container, year, month, settings, isInclusive, warnDatesMap, madeDatesMap) {
+function renderListView(container, year, month, settings, isInclusive, warnDatesMap, madeDatesMap, recordedDates) {
   const listWrap = document.createElement('div');
   listWrap.style.display = 'flex';
   listWrap.style.flexDirection = 'column';
@@ -321,7 +327,7 @@ function renderListView(container, year, month, settings, isInclusive, warnDates
     const fullHead = document.createElement('div');
     fullHead.style.fontWeight = '700';
     fullHead.style.fontSize = '0.92rem';
-    fullHead.textContent = formatDaySummary(dateStr, settings.baby_name || '이은', settings.birth_date, settings.solid_start_date, isInclusive);
+    fullHead.textContent = formatDaySummary(dateStr, settings.baby_name || '이은', settings.birth_date, settings.solid_start_date, isInclusive, recordedDates);
 
     const badges = document.createElement('div');
     badges.style.display = 'flex';
@@ -346,6 +352,8 @@ function renderListView(container, year, month, settings, isInclusive, warnDates
 
       dayMeals.forEach(m => {
         const ing = ingMap[m.ingredient_id];
+        const isCommercial = isCommercialMeal(m);
+        const commMemo = isCommercial ? getCommercialMemo(m) : '';
         const chip = document.createElement('span');
         chip.className = 'chip';
         chip.style.padding = '3px 8px';
@@ -356,10 +364,12 @@ function renderListView(container, year, month, settings, isInclusive, warnDates
         dot.className = 'chip-dot';
         dot.style.width = '7px';
         dot.style.height = '7px';
-        dot.style.backgroundColor = ing ? ing.color : '#4DB6AC';
+        dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
 
         const txt = document.createElement('span');
-        txt.textContent = `${m.name} ${m.grams}g`;
+        txt.textContent = isCommercial
+          ? `🏪 ${commMemo ? `시판(${commMemo})` : '시판이유식'} ${m.grams}g`
+          : `${m.name} ${m.grams}g`;
 
         chip.appendChild(dot);
         chip.appendChild(txt);

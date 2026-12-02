@@ -4,7 +4,7 @@
  * 끼니별 식단 목록, 삭제/복구, 반응(이모지), 태그, 메모, 텍스트 복사/공유
  */
 
-import { store } from '../store.js';
+import { store, isCommercialMeal, getCommercialMemo } from '../store.js';
 import { openSheet, closeSheet } from '../ui/sheet.js';
 import { openEntrySheet } from './entrySheet.js';
 import { formatDaySummary, getTodayYMD, getDayOfWeek, addDays, diffDays } from '../dates.js';
@@ -15,13 +15,15 @@ export function openDaySheet(dateStr) {
   const state = store.getState();
   const settings = state.settings;
   const isInclusive = String(settings.count_inclusive).toUpperCase() !== 'FALSE';
+  const recordedDates = store.getRecordedMealDates();
 
   const fullHeader = formatDaySummary(
     dateStr,
     settings.baby_name || '아기',
     settings.birth_date,
     settings.solid_start_date,
-    isInclusive
+    isInclusive,
+    recordedDates
   );
 
   const wrap = document.createElement('div');
@@ -92,6 +94,8 @@ export function openDaySheet(dateStr) {
 
       grouped[no].forEach(it => {
         const ing = ingMap[it.ingredient_id];
+        const isCommercial = isCommercialMeal(it);
+        const commMemo = isCommercial ? getCommercialMemo(it) : '';
         const row = document.createElement('div');
         row.style.display = 'flex';
         row.style.alignItems = 'center';
@@ -106,7 +110,7 @@ export function openDaySheet(dateStr) {
 
         const dot = document.createElement('span');
         dot.className = 'chip-dot';
-        dot.style.backgroundColor = ing ? ing.color : '#4DB6AC';
+        dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
         dot.style.width = '10px';
         dot.style.height = '10px';
 
@@ -123,7 +127,7 @@ export function openDaySheet(dateStr) {
         const nameTxt = document.createElement('span');
         nameTxt.style.fontWeight = '700';
         nameTxt.style.fontSize = '0.92rem';
-        nameTxt.textContent = it.name;
+        nameTxt.textContent = isCommercial ? '시판이유식' : it.name;
 
         const eatenSpan = document.createElement('span');
         eatenSpan.style.fontWeight = '800';
@@ -139,7 +143,10 @@ export function openDaySheet(dateStr) {
         subInfo.style.fontSize = '0.78rem';
         subInfo.style.color = 'var(--text-muted)';
         const isCube = String(it.use_cube).toUpperCase() !== 'FALSE';
-        if (isCube) {
+        if (isCommercial) {
+          subInfo.textContent = commMemo ? `🏪 ${commMemo} · 큐브 차감 없음` : '🏪 시판 이유식 · 큐브 차감 없음';
+          subInfo.style.color = '#5E35B1';
+        } else if (isCube) {
           const prep = it.prepared_grams !== undefined ? parseFloat(it.prepared_grams) : parseFloat(it.grams);
           const actual = parseFloat(it.grams);
           const cubes = it.cubes_used || 1;
@@ -207,16 +214,33 @@ export function openDaySheet(dateStr) {
 
   renderMealItems();
 
-  // ＋ 끼니 추가 버튼
+  // ＋ 재료 추가 / 🏪 시판 이유식 추가 버튼 행
+  const addBtnRow = document.createElement('div');
+  addBtnRow.style.display = 'flex';
+  addBtnRow.style.gap = '8px';
+  addBtnRow.style.marginBottom = '18px';
+
   const addBtn = document.createElement('button');
   addBtn.type = 'button';
-  addBtn.className = 'btn btn-outline btn-block btn-sm';
-  addBtn.style.marginBottom = '18px';
+  addBtn.className = 'btn btn-outline btn-sm';
+  addBtn.style.flex = '1';
   addBtn.textContent = '＋ 재료 추가하기';
   addBtn.onclick = () => {
     openEntrySheet(dateStr);
   };
-  wrap.appendChild(addBtn);
+
+  const addCommBtn = document.createElement('button');
+  addCommBtn.type = 'button';
+  addCommBtn.className = 'btn btn-commercial btn-sm';
+  addCommBtn.style.flex = '1';
+  addCommBtn.textContent = '🏪 시판 이유식 추가';
+  addCommBtn.onclick = () => {
+    openEntrySheet(dateStr, 1, null, 'commercial');
+  };
+
+  addBtnRow.appendChild(addBtn);
+  addBtnRow.appendChild(addCommBtn);
+  wrap.appendChild(addBtnRow);
 
   // 일일 반응 및 증상 기록 (F-12)
   const dayLogCard = document.createElement('div');
@@ -309,9 +333,12 @@ export function openDaySheet(dateStr) {
     const payloadMeals = Object.keys(grouped).map(no => ({
       meal_no: parseInt(no, 10),
       items: grouped[no].map(ri => ({
+        id: ri.id,
         ingredient_id: ri.ingredient_id,
         name: ri.name,
         grams: ri.grams,
+        prepared_grams: ri.prepared_grams,
+        cubes_used: ri.cubes_used,
         use_cube: String(ri.use_cube).toUpperCase() !== 'FALSE'
       }))
     }));
@@ -393,10 +420,11 @@ export function openPediatricianReportModal(days = 14) {
   const allergyList = [];
   const dailyReports = [];
 
-  // 전체 기간 중 각 재료의 첫 시도일 추적 (신규 재료 판별용)
+  // 전체 기간 중 각 재료의 첫 시도일 추적 (신규 재료 판별용, 시판 이유식 제외)
   const allMeals = state.meals || [];
   const firstSeenMap = {};
   allMeals.forEach(m => {
+    if (String(m.deleted).toUpperCase() === 'TRUE' || isCommercialMeal(m)) return;
     if (!firstSeenMap[m.ingredient_id] || m.date < firstSeenMap[m.ingredient_id]) {
       firstSeenMap[m.ingredient_id] = m.date;
     }

@@ -37,7 +37,7 @@ const CONFIG = {
     VIEWER: '000000'
   },
   SALT_KEY: 'baby_food_salt_2026',
-  TOKEN_EXP_DAYS: 30,
+  TOKEN_EXP_DAYS: 365,
   LOCK_TIMEOUT_MS: 20000,
   BRUTE_FORCE_LIMIT: 5,
   BRUTE_FORCE_LOCK_MINUTES: 10,
@@ -264,8 +264,8 @@ function validateDate(dateStr) {
 
 function validateGrams(grams) {
   const g = parseFloat(grams);
-  if (isNaN(g) || g <= 0 || g > 500) {
-    throw new Error(`그램(g)은 0 초과 500 이하이어야 합니다: ${grams}`);
+  if (isNaN(g) || g < 0 || g > 500) {
+    throw new Error(`그램(g)은 0 이상 500 이하이어야 합니다: ${grams}`);
   }
   return g;
 }
@@ -707,7 +707,7 @@ function serviceDayCopy(payload) {
   const toDate = validateDate(payload.to);
 
   const mealRows = readTable(CONFIG.MEAL_ITEMS);
-  const sourceMeals = mealRows.filter(m => m.date === fromDate && String(m.deleted).toUpperCase() !== 'TRUE');
+  const sourceMeals = mealRows.filter(m => normalizeDateStr(m.date) === fromDate && String(m.deleted).toUpperCase() !== 'TRUE');
 
   if (sourceMeals.length === 0) {
     throw new Error(`${fromDate} 날짜에 저장된 식단이 없습니다.`);
@@ -718,10 +718,13 @@ function serviceDayCopy(payload) {
   for (const m of sourceMeals) {
     const no = m.meal_no || 1;
     if (!mealMap[no]) mealMap[no] = [];
+    const grams = parseFloat(m.grams);
     mealMap[no].push({
       ingredient_id: m.ingredient_id,
       name: m.name,
-      grams: parseFloat(m.grams) || 30,
+      grams: isNaN(grams) ? 30 : grams,
+      prepared_grams: m.prepared_grams,
+      cubes_used: m.cubes_used,
       use_cube: String(m.use_cube).toUpperCase() !== 'FALSE'
     });
   }
@@ -734,7 +737,7 @@ function serviceDayCopy(payload) {
   // DayLog 복사 옵션
   let dayLog = null;
   const dlRows = readTable(CONFIG.DAY_LOG);
-  const sourceDl = dlRows.find(dl => dl.date === fromDate);
+  const sourceDl = dlRows.find(dl => normalizeDateStr(dl.date) === fromDate);
   if (sourceDl) {
     dayLog = {
       appetite: sourceDl.appetite,

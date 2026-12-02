@@ -8,29 +8,114 @@ import { CONFIG } from '../config.js';
 const STORAGE_KEYS = {
   TOKEN: 'baby_food_token',
   ROLE: 'baby_food_role',
-  OUTBOX: 'baby_food_outbox_queue'
+  OUTBOX: 'baby_food_outbox_queue',
+  EDITOR_PIN: 'baby_food_editor_pin',
+  VIEWER_PIN: 'baby_food_viewer_pin'
 };
 
+const NON_OUTBOX_ACTIONS = new Set(['bootstrap', 'auth.login', 'sync.batch']);
+
+let autoReloginAttempted = false;
+
+export class ApiError extends Error {
+  constructor(message, type = 'server', status = 0) {
+    super(message);
+    this.name = 'ApiError';
+    this.type = type; // 'network' | 'auth' | 'permission' | 'server'
+    this.status = status;
+  }
+}
+
+function getStorage() {
+  if (typeof window !== 'undefined' && window.localStorage) {
+    return window.localStorage;
+  }
+  return null;
+}
+
 export function getToken() {
-  return localStorage.getItem(STORAGE_KEYS.TOKEN) || '';
+  const ls = getStorage();
+  return ls ? (ls.getItem(STORAGE_KEYS.TOKEN) || '') : '';
+}
+
+export function hasStoredToken() {
+  return Boolean(getToken());
 }
 
 export function getRole() {
-  return localStorage.getItem(STORAGE_KEYS.ROLE) || 'viewer';
+  const ls = getStorage();
+  return ls ? (ls.getItem(STORAGE_KEYS.ROLE) || 'viewer') : 'viewer';
 }
 
 export function setAuth(token, role) {
-  localStorage.setItem(STORAGE_KEYS.TOKEN, token);
-  localStorage.setItem(STORAGE_KEYS.ROLE, role);
+  const ls = getStorage();
+  if (!ls) return;
+  ls.setItem(STORAGE_KEYS.TOKEN, token);
+  ls.setItem(STORAGE_KEYS.ROLE, role);
+  autoReloginAttempted = false;
 }
 
 export function clearAuth() {
-  localStorage.removeItem(STORAGE_KEYS.TOKEN);
-  localStorage.removeItem(STORAGE_KEYS.ROLE);
+  const ls = getStorage();
+  if (!ls) return;
+  ls.removeItem(STORAGE_KEYS.TOKEN);
+  ls.removeItem(STORAGE_KEYS.ROLE);
+}
+
+/**
+ * JWT 페이로드 디코딩 (만료 시간 클라이언트 확인용)
+ */
+export function parseJwtPayload(token) {
+  if (!token || typeof token !== 'string') return null;
+  const parts = token.split('.');
+  if (parts.length !== 3) return null;
+  try {
+    const base64 = parts[1].replace(/-/g, '+').replace(/_/g, '/');
+    const padded = base64 + '='.repeat((4 - (base64.length % 4)) % 4);
+    const jsonStr = typeof atob === 'function'
+      ? decodeURIComponent(Array.from(atob(padded), c => '%' + ('00' + c.charCodeAt(0).toString(16)).slice(-2)).join(''))
+      : Buffer.from(padded, 'base64').toString('utf8');
+    return JSON.parse(jsonStr);
+  } catch (e) {
+    return null;
+  }
+}
+
+export function isTokenExpired(token = getToken()) {
+  if (!token) return true;
+  const payload = parseJwtPayload(token);
+  if (!payload) return true;
+  if (payload.exp && Date.now() >= payload.exp) return true;
+  return false;
 }
 
 export function isAuthenticated() {
-  return Boolean(getToken());
+  const token = getToken();
+  return Boolean(token) && !isTokenExpired(token);
+}
+
+export function hasSavedEditorPin() {
+  const ls = getStorage();
+  return Boolean(ls && ls.getItem(STORAGE_KEYS.EDITOR_PIN));
+}
+
+/**
+ * 서버 오류 메시지 유형 분류
+ */
+export function classifyServerError(message = '') {
+  const msg = String(message);
+  if (
+    msg.includes('인증 토큰이 누락') ||
+    msg.includes('인증 세션이 만료') ||
+    msg.includes('토큰 서명이 유효하지') ||
+    msg.includes('유효하지 않은 인증 토큰')
+  ) {
+    return 'auth';
+  }
+  if (msg.includes('조회 전용(viewer)') || msg.includes('권한')) {
+    return 'permission';
+  }
+  return 'server';
 }
 
 /**
@@ -62,32 +147,58 @@ export async function request(action, payload = {}, opId = generateUuid()) {
     return { ok: true, data: null, isLocal: true };
   }
 
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isOnline) {
+    const netErr = new ApiError('네트워크에 연결되어 있지 않습니다.', 'network');
+    if (!NON_OUTBOX_ACTIONS.has(action)) {
+      enqueueOutbox({ action, payload, opId, timestamp: Date.now() });
+    }
+    throw netErr;
+  }
+
   try {
     const res = await fetch(gasUrl, {
       method: 'POST',
       headers: {
         'Content-Type': 'text/plain;charset=utf-8'
       },
-      body: JSON.stringify(reqBody)
+      body: JSON.stringify(reqBody),
+      redirect: 'follow'
     });
 
     if (!res.ok) {
-      throw new Error(`HTTP 오류: ${res.status} ${res.statusText}`);
+      throw new ApiError(`HTTP 오류: ${res.status} ${res.statusText}`, 'server', res.status);
     }
 
-    const data = await res.json();
+    const rawText = await res.text();
+    let data;
+    try {
+      data = JSON.parse(rawText);
+    } catch (parseErr) {
+      throw new ApiError('서버 응답 형식이 올바르지 않습니다. GAS 배포 설정을 확인해주세요.', 'server', res.status);
+    }
+
     if (!data.ok) {
-      throw new Error(data.error || '요청 처리 중 오류가 발생했습니다.');
+      const errType = classifyServerError(data.error);
+      throw new ApiError(data.error || '요청 처리 중 오류가 발생했습니다.', errType, res.status);
     }
 
     return data;
   } catch (err) {
-    // 네트워크 실패 시 쓰기 액션이면 outbox에 저장
-    const isWrite = !['bootstrap', 'auth.login'].includes(action);
-    if (isWrite) {
+    const apiErr = err instanceof ApiError
+      ? err
+      : new ApiError(err && err.message ? err.message : '네트워크 통신 실패', 'network');
+
+    // sync.batch / bootstrap / auth.login 은 절대 outbox에 중첩 적재하지 않음
+    if (!NON_OUTBOX_ACTIONS.has(action) && (apiErr.type === 'network' || apiErr.type === 'auth')) {
       enqueueOutbox({ action, payload, opId, timestamp: Date.now() });
     }
-    throw err;
+
+    if (apiErr.type === 'auth') {
+      clearAuth();
+    }
+
+    throw apiErr;
   }
 }
 
@@ -95,21 +206,74 @@ export async function request(action, payload = {}, opId = generateUuid()) {
 // Outbox 큐 관리 (오프라인 쓰기 동기화)
 // =============================================================================
 
+/**
+ * 과거 버그로 sync.batch가 중첩 적재된 큐를 평탄화 및 중복 제거
+ */
+export function normalizeOutboxQueue(rawQueue) {
+  if (!Array.isArray(rawQueue)) return { queue: [], changed: true };
+
+  const flattened = [];
+  const seenOpIds = new Set();
+  let changed = false;
+
+  function visit(item) {
+    if (!item || typeof item !== 'object') {
+      changed = true;
+      return;
+    }
+    if (item.action === 'sync.batch') {
+      changed = true;
+      const nestedOps = item.payload && Array.isArray(item.payload.ops) ? item.payload.ops : [];
+      for (const inner of nestedOps) {
+        visit(inner);
+      }
+      return;
+    }
+    if (!item.action || NON_OUTBOX_ACTIONS.has(item.action)) {
+      changed = true;
+      return;
+    }
+    const id = item.opId || generateUuid();
+    if (!item.opId) changed = true;
+    if (seenOpIds.has(id)) {
+      changed = true;
+      return;
+    }
+    seenOpIds.add(id);
+    flattened.push({ ...item, opId: id });
+  }
+
+  for (const entry of rawQueue) {
+    visit(entry);
+  }
+
+  return { queue: flattened, changed };
+}
+
 export function getOutbox() {
+  const ls = getStorage();
+  if (!ls) return [];
   try {
-    return JSON.parse(localStorage.getItem(STORAGE_KEYS.OUTBOX) || '[]');
+    const raw = JSON.parse(ls.getItem(STORAGE_KEYS.OUTBOX) || '[]');
+    const { queue, changed } = normalizeOutboxQueue(raw);
+    if (changed) {
+      setOutbox(queue);
+    }
+    return queue;
   } catch (e) {
     return [];
   }
 }
 
 export function setOutbox(queue) {
-  localStorage.setItem(STORAGE_KEYS.OUTBOX, JSON.stringify(queue));
+  const ls = getStorage();
+  if (!ls) return;
+  ls.setItem(STORAGE_KEYS.OUTBOX, JSON.stringify(queue));
 }
 
 export function enqueueOutbox(item) {
+  if (!item || !item.action || NON_OUTBOX_ACTIONS.has(item.action)) return;
   const queue = getOutbox();
-  // 중복 opId 방지
   if (!queue.some(q => q.opId === item.opId)) {
     queue.push(item);
     setOutbox(queue);
@@ -118,21 +282,58 @@ export function enqueueOutbox(item) {
 
 /**
  * 대기 중인 outbox 작업 백엔드로 일괄 전송
+ * 성공한 항목만 제거하고 실패한 항목은 유지하여 데이터 유실 방지
  */
 export async function flushOutbox() {
   const queue = getOutbox();
-  if (queue.length === 0 || !CONFIG.GAS_URL || !isAuthenticated()) {
-    return { flushed: 0 };
+  if (queue.length === 0 || !CONFIG.GAS_URL) {
+    return { flushed: 0, remaining: queue.length };
+  }
+  if (!isAuthenticated()) {
+    return { flushed: 0, remaining: queue.length, reason: 'auth_required', error: '로그인이 필요합니다.' };
   }
 
   try {
     const res = await request('sync.batch', { ops: queue });
-    // 성공 시 outbox 비우기
-    setOutbox([]);
-    return { flushed: queue.length, result: res.data };
+    const results = Array.isArray(res.data) ? res.data : null;
+
+    if (!results) {
+      setOutbox([]);
+      return { flushed: queue.length, remaining: 0, result: res.data };
+    }
+
+    const resultMap = new Map();
+    for (const r of results) {
+      if (r && r.opId) {
+        resultMap.set(r.opId, r);
+      }
+    }
+
+    const remainingOps = [];
+    const failedErrors = [];
+    for (const op of queue) {
+      const itemRes = resultMap.get(op.opId);
+      if (itemRes && itemRes.ok === false) {
+        remainingOps.push(op);
+        if (itemRes.error) failedErrors.push(itemRes.error);
+      }
+    }
+
+    setOutbox(remainingOps);
+    return {
+      flushed: queue.length - remainingOps.length,
+      remaining: remainingOps.length,
+      result: results,
+      error: failedErrors.length > 0 ? failedErrors[0] : null
+    };
   } catch (err) {
     console.warn('[Outbox] 동기화 실패 (다음 온라인 시도 대기):', err.message);
-    return { flushed: 0, error: err.message };
+    return {
+      flushed: 0,
+      remaining: queue.length,
+      reason: err.type === 'auth' ? 'auth_required' : (err.type || 'network'),
+      error: err.message
+    };
   }
 }
 
@@ -144,11 +345,43 @@ export async function loginWithPin(pin) {
   const res = await request('auth.login', { pin: cleanPin });
   if (res.data && res.data.token) {
     setAuth(res.data.token, res.data.role);
-    if (res.data.role === 'editor') {
-      localStorage.setItem('baby_food_editor_pin', cleanPin);
-    } else {
-      localStorage.setItem('baby_food_viewer_pin', cleanPin);
+    const ls = getStorage();
+    if (ls) {
+      if (res.data.role === 'editor') {
+        ls.setItem(STORAGE_KEYS.EDITOR_PIN, cleanPin);
+      } else {
+        ls.setItem(STORAGE_KEYS.VIEWER_PIN, cleanPin);
+      }
     }
   }
   return res.data;
+}
+
+/**
+ * 세션 만료 시 저장된 편집자 PIN으로 1회 자동 재인증 시도
+ * (무차별 대입 잠금 방지를 위해 세션당 1회만 시도, 실패 시 저장 PIN 삭제)
+ */
+export async function tryAutoRelogin() {
+  if (autoReloginAttempted) return false;
+  const ls = getStorage();
+  if (!ls) return false;
+
+  const savedPin = ls.getItem(STORAGE_KEYS.EDITOR_PIN) || ls.getItem(STORAGE_KEYS.VIEWER_PIN);
+  if (!savedPin) return false;
+
+  const isOnline = typeof navigator === 'undefined' || navigator.onLine !== false;
+  if (!isOnline) return false;
+
+  autoReloginAttempted = true;
+  try {
+    await loginWithPin(savedPin);
+    return true;
+  } catch (err) {
+    if (err.type !== 'network') {
+      // 저장된 PIN이 서버와 다르면 반복 실패 방지를 위해 제거
+      ls.removeItem(STORAGE_KEYS.EDITOR_PIN);
+      ls.removeItem(STORAGE_KEYS.VIEWER_PIN);
+    }
+    return false;
+  }
 }

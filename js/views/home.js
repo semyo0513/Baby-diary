@@ -4,8 +4,8 @@
  * 카드: 오늘 식단, 큐브 제작 알림, 새 재료 관찰, 빠른 입력
  */
 
-import { store } from '../store.js';
-import { getTodayYMD, formatDaySummary, addDays, getDayOfWeek } from '../dates.js';
+import { store, isCommercialMeal, getCommercialMemo } from '../store.js';
+import { getTodayYMD, formatDaySummary, getSolidDDayProgress, addDays, getDayOfWeek } from '../dates.js';
 import { openEntrySheet } from './entrySheet.js';
 import { openDaySheet } from './daySheet.js';
 import { showToast } from '../ui/toast.js';
@@ -19,29 +19,60 @@ export function renderHomeView(container) {
   const settings = state.settings;
   const today = getTodayYMD();
   const isInclusive = String(settings.count_inclusive).toUpperCase() !== 'FALSE';
+  const recordedDates = store.getRecordedMealDates();
+  const babyName = settings.baby_name || '이은';
 
   const fullHeader = formatDaySummary(
     today,
-    settings.baby_name || '이은',
+    babyName,
     settings.birth_date,
     settings.solid_start_date,
-    isInclusive
+    isInclusive,
+    recordedDates
   );
+  const ddayProgress = getSolidDDayProgress(today, settings.solid_start_date, recordedDates);
 
-  // 1. 상단 아기 정보 배너
+  // 1. 상단 아기 정보 & 이유식 디데이 배너
   const banner = document.createElement('div');
   banner.className = 'card home-hero-banner';
 
+  const bannerTop = document.createElement('div');
+  bannerTop.className = 'home-hero-top';
+
   const babyTitle = document.createElement('div');
   babyTitle.className = 'home-hero-title';
-  babyTitle.textContent = `${settings.baby_name || '이은'}의 이유식 일기 🍚`;
+  babyTitle.textContent = `${babyName}의 이유식 일기 🍚`;
+
+  const ddayBadge = document.createElement('div');
+  ddayBadge.className = 'home-dday-pill';
+  if (ddayProgress.beforeStart) {
+    ddayBadge.textContent = `시작 D-${ddayProgress.daysUntilStart}`;
+  } else {
+    ddayBadge.textContent = `이유식 D+${ddayProgress.totalDays}`;
+  }
+
+  bannerTop.appendChild(babyTitle);
+  bannerTop.appendChild(ddayBadge);
 
   const dateSub = document.createElement('div');
   dateSub.className = 'home-hero-sub';
   dateSub.textContent = fullHeader;
 
-  banner.appendChild(babyTitle);
+  const ddayDesc = document.createElement('div');
+  ddayDesc.className = 'home-hero-dday-note';
+  if (ddayProgress.beforeStart) {
+    ddayDesc.textContent = `이유식 시작 예정일: ${settings.solid_start_date}`;
+  } else if (ddayProgress.totalDays > 0 && ddayProgress.isRecordedOnTarget) {
+    ddayDesc.textContent = `이은 이유식 ${ddayProgress.totalDays}일차 · 식단 미입력 날은 계산 제외`;
+  } else if (ddayProgress.totalDays > 0) {
+    ddayDesc.textContent = `누적 ${ddayProgress.totalDays}일차 (식단 미입력 날 제외 · 오늘 입력 시 D+${ddayProgress.totalDays + 1})`;
+  } else {
+    ddayDesc.textContent = `식단을 입력한 날만 이유식 디데이로 계산됩니다`;
+  }
+
+  banner.appendChild(bannerTop);
   banner.appendChild(dateSub);
+  banner.appendChild(ddayDesc);
   container.appendChild(banner);
 
   // 2. 큐브 알림 카드 (F-08)
@@ -201,6 +232,8 @@ export function renderHomeView(container) {
 
     todayMeals.forEach(m => {
       const ing = ingMap[m.ingredient_id];
+      const isCommercial = isCommercialMeal(m);
+      const commMemo = isCommercial ? getCommercialMemo(m) : '';
       const row = document.createElement('div');
       row.style.display = 'flex';
       row.style.alignItems = 'center';
@@ -219,7 +252,7 @@ export function renderHomeView(container) {
 
       const dot = document.createElement('span');
       dot.className = 'chip-dot';
-      dot.style.backgroundColor = ing ? ing.color : '#4DB6AC';
+      dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
       dot.style.width = '10px';
       dot.style.height = '10px';
 
@@ -236,7 +269,9 @@ export function renderHomeView(container) {
       const name = document.createElement('span');
       name.style.fontWeight = '700';
       name.style.fontSize = '0.92rem';
-      name.textContent = `${m.meal_no || 1}끼 ${m.name}`;
+      name.textContent = isCommercial
+        ? `${m.meal_no || 1}끼 시판이유식`
+        : `${m.meal_no || 1}끼 ${m.name}`;
 
       const eatenSpan = document.createElement('span');
       eatenSpan.style.fontWeight = '800';
@@ -252,7 +287,10 @@ export function renderHomeView(container) {
       subInfo.style.fontSize = '0.78rem';
       subInfo.style.color = 'var(--text-muted)';
       const isCube = String(m.use_cube).toUpperCase() !== 'FALSE';
-      if (isCube) {
+      if (isCommercial) {
+        subInfo.textContent = commMemo ? `🏪 ${commMemo} · 큐브 차감 없음` : '🏪 시판 이유식 · 큐브 차감 없음';
+        subInfo.style.color = '#5E35B1';
+      } else if (isCube) {
         const prep = m.prepared_grams !== undefined ? parseFloat(m.prepared_grams) : parseFloat(m.grams);
         const actual = parseFloat(m.grams);
         const cubes = m.cubes_used || 1;
@@ -300,9 +338,12 @@ export function renderHomeView(container) {
       delBtn.title = '삭제';
       delBtn.onclick = async (e) => {
         e.stopPropagation();
-        if (confirm(`${m.name} 기록을 삭제하시겠습니까? (차감된 큐브 재고는 복구됩니다)`)) {
+        const delMsg = isCommercial
+          ? '시판 이유식 기록을 삭제하시겠습니까?'
+          : `${m.name} 기록을 삭제하시겠습니까? (차감된 큐브 재고는 복구됩니다)`;
+        if (confirm(delMsg)) {
           await store.deleteMealItem(today, m.id);
-          showToast(`${m.name} 삭제 및 재고 복구 완료`, 'info');
+          showToast(isCommercial ? '시판 이유식 삭제 완료' : `${m.name} 삭제 및 재고 복구 완료`, 'info');
         }
       };
 
@@ -320,17 +361,31 @@ export function renderHomeView(container) {
   // 오늘 식단 빠른 추가 버튼
   const quickBtnRow = document.createElement('div');
   quickBtnRow.style.display = 'flex';
+  quickBtnRow.style.flexWrap = 'wrap';
   quickBtnRow.style.gap = '8px';
   quickBtnRow.style.marginTop = '8px';
 
   const addMealBtn = document.createElement('button');
   addMealBtn.type = 'button';
-  addMealBtn.className = 'btn btn-primary btn-block';
+  addMealBtn.className = 'btn btn-primary';
+  addMealBtn.style.flex = '1.3';
+  addMealBtn.style.minWidth = '150px';
   addMealBtn.textContent = '＋ 오늘 식단 기록하기';
   addMealBtn.onclick = () => {
     openEntrySheet(today);
   };
   quickBtnRow.appendChild(addMealBtn);
+
+  const addCommercialBtn = document.createElement('button');
+  addCommercialBtn.type = 'button';
+  addCommercialBtn.className = 'btn btn-commercial';
+  addCommercialBtn.style.flex = '1';
+  addCommercialBtn.style.minWidth = '120px';
+  addCommercialBtn.textContent = '🏪 시판 이유식';
+  addCommercialBtn.onclick = () => {
+    openEntrySheet(today, 1, null, 'commercial');
+  };
+  quickBtnRow.appendChild(addCommercialBtn);
 
   // 어제와 같이 복사 버튼
   const yesterday = addDays(today, -1);
@@ -338,21 +393,26 @@ export function renderHomeView(container) {
   if (yMeals.length > 0 && todayMeals.length === 0) {
     const copyBtn = document.createElement('button');
     copyBtn.type = 'button';
-    copyBtn.className = 'btn btn-outline';
-    copyBtn.style.whiteSpace = 'nowrap';
-    copyBtn.textContent = '어제와 같이';
+    copyBtn.className = 'btn btn-outline btn-block btn-sm';
+    copyBtn.textContent = '⚡ 어제 식단 그대로 복사하기';
     copyBtn.onclick = async () => {
-      const copiedMeals = [
-        {
-          meal_no: 1,
-          items: yMeals.map(m => ({
-            ingredient_id: m.ingredient_id,
-            name: m.name,
-            grams: m.grams,
-            use_cube: String(m.use_cube).toUpperCase() !== 'FALSE'
-          }))
-        }
-      ];
+      const groupedY = {};
+      yMeals.forEach(m => {
+        const no = m.meal_no || 1;
+        if (!groupedY[no]) groupedY[no] = [];
+        groupedY[no].push({
+          ingredient_id: m.ingredient_id,
+          name: m.name,
+          grams: m.grams,
+          prepared_grams: m.prepared_grams,
+          cubes_used: m.cubes_used,
+          use_cube: String(m.use_cube).toUpperCase() !== 'FALSE'
+        });
+      });
+      const copiedMeals = Object.keys(groupedY).map(no => ({
+        meal_no: parseInt(no, 10),
+        items: groupedY[no]
+      }));
       await store.saveDayMeals(today, copiedMeals, store.getDayLog(yesterday));
       showToast('어제 식단을 복사했습니다!', 'success');
       renderHomeView(container);
