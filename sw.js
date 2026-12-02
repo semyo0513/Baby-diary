@@ -3,7 +3,7 @@
  * 앱 셸 프리캐싱 및 오프라인 구동 지원
  */
 
-const CACHE_VERSION = 'baby-food-v1.6.2';
+const CACHE_VERSION = 'baby-food-v1.6.3';
 const ASSETS_TO_CACHE = [
   './',
   './index.html',

@@ -59,7 +59,7 @@ function renderAppShell() {
 }
 
 function renderLockScreen() {
-  const container = document.getElementById('main-content');
+  const container = document.getElementById('main-view-body') || document.getElementById('main-content');
   if (!container) return;
 
   while (container.firstChild) {
@@ -332,7 +332,7 @@ function renderCurrentTab(state) {
     return;
   }
 
-  const container = document.getElementById('main-content');
+  const container = document.getElementById('main-view-body') || document.getElementById('main-content');
   if (!container) return;
 
   switch (state.currentTab) {
