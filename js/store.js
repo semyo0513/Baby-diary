@@ -614,6 +614,31 @@ class Store {
     return map;
   }
 
+  getDuplicateIngredientNames() {
+    const counts = new Map();
+    for (const ing of this.state.ingredients) {
+      if (!ing || String(ing.active).toUpperCase() === 'FALSE') continue;
+      const key = String(ing.name || '').trim();
+      if (!key) continue;
+      counts.set(key, (counts.get(key) || 0) + 1);
+    }
+    const dups = new Set();
+    for (const [name, cnt] of counts.entries()) {
+      if (cnt > 1) dups.add(name);
+    }
+    return dups;
+  }
+
+  formatIngredientLabel(ing) {
+    if (!ing) return '';
+    const name = String(ing.name || '').trim();
+    const cubeG = parseFloat(ing.cube_g);
+    if (this.getDuplicateIngredientNames().has(name) && !isNaN(cubeG) && cubeG > 0) {
+      return `${name} (${cubeG}g)`;
+    }
+    return name;
+  }
+
   getMealsForDate(dateStr) {
     return this.state.meals.filter(m => m.date === dateStr && String(m.deleted).toUpperCase() !== 'TRUE');
   }
@@ -734,7 +759,7 @@ class Store {
       if (f.forecast && f.forecast.warn && f.forecast.due) {
         items.push({
           id: f.ingredient.id,
-          name: f.ingredient.name,
+          name: this.formatIngredientLabel(f.ingredient),
           warn: f.forecast.warn,
           due: f.forecast.due
         });

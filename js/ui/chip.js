@@ -18,6 +18,14 @@ export function createIngredientChip(ingredient, isSelected = false, onClick = n
   chip.appendChild(dot);
   chip.appendChild(label);
 
+  const cubeG = parseFloat(ingredient.cube_g);
+  if (!isNaN(cubeG) && cubeG > 0) {
+    const gramTag = document.createElement('span');
+    gramTag.className = 'chip-gram-tag';
+    gramTag.textContent = `${cubeG}g`;
+    chip.appendChild(gramTag);
+  }
+
   if (onClick) {
     chip.onclick = (e) => {
       e.preventDefault();

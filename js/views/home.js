@@ -105,7 +105,7 @@ export function renderHomeView(container) {
 
     const alertDesc = document.createElement('div');
     alertDesc.className = 'alert-banner-cube-desc';
-    const names = urgentForecasts.map(f => `${f.ingredient.name}(${f.stock}개)`).join(', ');
+    const names = urgentForecasts.map(f => `${store.formatIngredientLabel(f.ingredient)}(${f.stock}개)`).join(', ');
     alertDesc.textContent = `${names} → 큐브 탭에서 확인`;
 
     textWrap.appendChild(alertTitle);
@@ -138,7 +138,7 @@ export function renderHomeView(container) {
       row.className = 'alert-banner-new-item';
 
       const nameSpan = document.createElement('span');
-      nameSpan.textContent = `• ${n.ingredient.name}`;
+      nameSpan.textContent = `• ${store.formatIngredientLabel(n.ingredient)}`;
 
       const daySpan = document.createElement('span');
       daySpan.className = 'alert-banner-new-day';
@@ -269,9 +269,10 @@ export function renderHomeView(container) {
       const name = document.createElement('span');
       name.style.fontWeight = '700';
       name.style.fontSize = '0.92rem';
+      const displayIngName = ing ? store.formatIngredientLabel(ing) : m.name;
       name.textContent = isCommercial
         ? `${m.meal_no || 1}끼 시판이유식`
-        : `${m.meal_no || 1}끼 ${m.name}`;
+        : `${m.meal_no || 1}끼 ${displayIngName}`;
 
       const eatenSpan = document.createElement('span');
       eatenSpan.style.fontWeight = '800';

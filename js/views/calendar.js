@@ -264,9 +264,10 @@ function renderGridView(container, year, month, today, settings, isInclusive, wa
         dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
 
         const text = document.createElement('span');
+        const displayIngName = ing ? store.formatIngredientLabel(ing) : m.name;
         text.textContent = isCommercial
           ? `🏪${commMemo || '시판'}${m.grams}`
-          : `${m.name}${m.grams}`;
+          : `${displayIngName}${m.grams}`;
 
         chip.appendChild(dot);
         chip.appendChild(text);
@@ -367,9 +368,10 @@ function renderListView(container, year, month, settings, isInclusive, warnDates
         dot.style.backgroundColor = isCommercial ? '#7E57C2' : (ing ? ing.color : '#4DB6AC');
 
         const txt = document.createElement('span');
+        const displayIngName = ing ? store.formatIngredientLabel(ing) : m.name;
         txt.textContent = isCommercial
           ? `🏪 ${commMemo ? `시판(${commMemo})` : '시판이유식'} ${m.grams}g`
-          : `${m.name} ${m.grams}g`;
+          : `${displayIngName} ${m.grams}g`;
 
         chip.appendChild(dot);
         chip.appendChild(txt);

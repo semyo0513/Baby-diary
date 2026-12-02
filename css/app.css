@@ -397,6 +397,20 @@ html, body {
   font-weight: 700;
 }
 
+.chip-gram-tag {
+  font-size: 0.72rem;
+  font-weight: 700;
+  padding: 1px 6px;
+  border-radius: var(--radius-full);
+  background-color: rgba(0, 0, 0, 0.06);
+  color: var(--text-muted);
+}
+
+.chip-selected .chip-gram-tag {
+  background-color: rgba(255, 111, 97, 0.16);
+  color: var(--primary);
+}
+
 .chip-dot {
   width: 10px;
   height: 10px;

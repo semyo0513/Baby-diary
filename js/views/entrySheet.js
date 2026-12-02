@@ -22,7 +22,19 @@ export function openEntrySheet(initialDate = null, initialMealNo = 1, editItem =
   const isEdit = Boolean(editItem);
   const date = initialDate || (editItem ? editItem.date : null) || store.getState().selectedDate || getTodayYMD();
   const state = store.getState();
-  const ingredients = state.ingredients.filter(i => String(i.active).toUpperCase() !== 'FALSE');
+  const rawIngredients = state.ingredients.filter(i => String(i.active).toUpperCase() !== 'FALSE');
+  // 같은 이름의 큐브(예: 오이 10g / 오이 15g)가 서로 옆에 그램수 순으로 정렬되도록 정리
+  const firstNameIndex = new Map();
+  rawIngredients.forEach((ing, idx) => {
+    const key = String(ing.name || '').trim();
+    if (!firstNameIndex.has(key)) firstNameIndex.set(key, idx);
+  });
+  const ingredients = [...rawIngredients].sort((a, b) => {
+    const idxA = firstNameIndex.get(String(a.name || '').trim()) ?? 0;
+    const idxB = firstNameIndex.get(String(b.name || '').trim()) ?? 0;
+    if (idxA !== idxB) return idxA - idxB;
+    return (parseFloat(a.cube_g) || 0) - (parseFloat(b.cube_g) || 0);
+  });
   const ingMap = store.getIngredientsMap();
 
   let mealNo = editItem ? (editItem.meal_no || 1) : initialMealNo;

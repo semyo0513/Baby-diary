@@ -127,7 +127,8 @@ export function openDaySheet(dateStr) {
         const nameTxt = document.createElement('span');
         nameTxt.style.fontWeight = '700';
         nameTxt.style.fontSize = '0.92rem';
-        nameTxt.textContent = isCommercial ? '시판이유식' : it.name;
+        const displayIngName = ing ? store.formatIngredientLabel(ing) : it.name;
+        nameTxt.textContent = isCommercial ? '시판이유식' : displayIngName;
 
         const eatenSpan = document.createElement('span');
         eatenSpan.style.fontWeight = '800';

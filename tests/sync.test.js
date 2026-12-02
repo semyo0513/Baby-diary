@@ -7,6 +7,7 @@ import {
   classifyServerError
 } from '../js/api.js';
 import {
+  store,
   COMMERCIAL_INGREDIENT_ID,
   isCommercialMeal,
   getCommercialMemo,
@@ -149,4 +150,21 @@ test('store.js - 오프라인 브라우저 전용 기록 구출 및 타 기기 �
   assert.equal(unsynced.datesToUpload[0].date, '2026-12-01');
   assert.equal(unsynced.datesToUpload[0].rawMeals.length, 2);
   assert.equal(unsynced.datesToUpload[0].dayLog.memo, '시판 이유식 잘 먹음');
+});
+
+test('store.js - 동일 이름 다른 그램(g) 큐브 구분 표기 검증', () => {
+  const prevIngredients = store.state.ingredients;
+  try {
+    store.state.ingredients = [
+      { id: 'ing_rice', name: '쌀미음', cube_g: 30, active: 'TRUE' },
+      { id: 'ing_cuc_10', name: '오이', cube_g: 10, active: 'TRUE' },
+      { id: 'ing_cuc_15', name: '오이', cube_g: 15, active: 'TRUE' }
+    ];
+
+    assert.equal(store.formatIngredientLabel(store.state.ingredients[0]), '쌀미음');
+    assert.equal(store.formatIngredientLabel(store.state.ingredients[1]), '오이 (10g)');
+    assert.equal(store.formatIngredientLabel(store.state.ingredients[2]), '오이 (15g)');
+  } finally {
+    store.state.ingredients = prevIngredients;
+  }
 });

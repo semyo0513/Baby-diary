@@ -143,7 +143,7 @@ export function renderCubesView(container) {
     const catSpan = document.createElement('span');
     catSpan.style.fontSize = '0.75rem';
     catSpan.style.color = 'var(--text-muted)';
-    catSpan.textContent = ing.category === 'base' ? '베이스' : '토핑';
+    catSpan.textContent = `${ing.category === 'base' ? '베이스' : '토핑'} · 1개 ${cubeG}g`;
 
     leftTitle.appendChild(dot);
     leftTitle.appendChild(nameSpan);
@@ -276,7 +276,7 @@ function openMakeModal(ingredient) {
   title.style.fontSize = '1.05rem';
   title.style.fontWeight = '700';
   title.style.marginBottom = '12px';
-  title.textContent = `🍳 ${ingredient.name} 큐브 제작 기록`;
+  title.textContent = `🍳 ${store.formatIngredientLabel(ingredient)} 큐브 제작 기록`;
   wrap.appendChild(title);
 
   const desc = document.createElement('div');
@@ -349,7 +349,7 @@ function openAdjustModal(ingredient, currentStock) {
   title.style.fontSize = '1.05rem';
   title.style.fontWeight = '700';
   title.style.marginBottom = '8px';
-  title.textContent = `📋 ${ingredient.name} 실사 재고 보정`;
+  title.textContent = `📋 ${store.formatIngredientLabel(ingredient)} 실사 재고 보정`;
   wrap.appendChild(title);
 
   const desc = document.createElement('div');
@@ -427,7 +427,7 @@ export function openShoppingModal(forecasts, bundles) {
     if (reason && !candidateMap.has(ing.id)) {
       candidateMap.set(ing.id, {
         id: ing.id,
-        name: ing.name,
+        name: store.formatIngredientLabel(ing),
         reason: reason,
         checked: false
       });
